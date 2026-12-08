@@ -62,7 +62,13 @@ data class CaptureEngineState(
     val lastIssue: QualityIssue? = null,
     val error: EngineError? = null,
     val imageSize: String = "",
+    val coverage: List<Boolean> = emptyList(),
+    val currentSector: Int? = null,
+    /** Camera azimuth around the object, rounded to [AZIMUTH_STEP_DEG] to limit UI updates. */
+    val cameraAzimuthDeg: Float = 0f,
 )
+
+const val AZIMUTH_STEP_DEG = 5f
 
 sealed interface CaptureEvent {
     data object PhotoTaken : CaptureEvent
@@ -103,6 +109,7 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     private var anchor: Anchor? = null
 
     private val coverage = CoverageModel()
+    val sectors: List<CoverageModel.Sector> get() = coverage.sectors
     private val io = Executors.newSingleThreadExecutor()
     private var writer: ScanWriter? = null
     private val shotInFlight = AtomicBoolean(false)
@@ -113,7 +120,7 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     private var previousTimestamp = 0L
 
     init {
-        _state.update { it.copy(totalSectors = coverage.size) }
+        _state.update { it.copy(totalSectors = coverage.size, coverage = coverage.snapshot().toList()) }
     }
 
     fun attach(view: GLSurfaceView) {
@@ -283,12 +290,15 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
                 it.type == Plane.Type.HORIZONTAL_UPWARD_FACING
         }
         planes.forEach { drawPlane(it) }
+        if (anchor == null) drawFeaturePoints(frame)
 
         taps.poll()?.let { tap ->
             frame.hitTest(tap[0], tap[1]).firstOrNull { hit ->
                 val trackable = hit.trackable
+                // The detected polygon rarely extends under the object itself, so accept any hit
+                // on the (infinite) table plane.
                 trackable is Plane && trackable.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
-                    trackable.isPoseInPolygon(hit.hitPose)
+                    trackable.subsumedBy == null
             }?.let { hit ->
                 anchor?.detach()
                 anchor = hit.createAnchor()
@@ -323,7 +333,8 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         val sector = coverage.sectorIndexFor(elevationDeg, azimuthDeg)
 
         drawBox(base, COLOR_BOX_CAPTURE)
-        drawCoverage(center, b.boundingRadius, sector)
+        drawCoverage(center, b, camPos, sector)
+        publishCoverage(sector, azimuthDeg)
 
         // Camera looks down its -Z axis.
         val z = pose.zAxis
@@ -411,7 +422,12 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
                     acceptedSharpness += report.sharpness
                     sector?.let { coverage.markFilled(it) }
                     _state.update {
-                        it.copy(photoCount = target.frameCount, filledSectors = coverage.filledCount(), lastIssue = null)
+                        it.copy(
+                            photoCount = target.frameCount,
+                            filledSectors = coverage.filledCount(),
+                            coverage = coverage.snapshot().toList(),
+                            lastIssue = null,
+                        )
                     }
                     _events.trySend(CaptureEvent.PhotoTaken)
                 }
@@ -465,23 +481,62 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         primitives.draw(GLES20.GL_LINES, batch.toArray(), viewProjection, lineWidth = 6f)
     }
 
-    private fun drawCoverage(center: FloatArray, objectRadius: Float, current: Int?) {
-        val radius = max(objectRadius * 1.8f, 0.25f)
+    /**
+     * Dots on a dome hugging the box (not a large sphere), so they stay in the camera view while
+     * the user aims at the object, whatever the box size. Dots on the far side are dimmed.
+     */
+    private fun drawCoverage(center: FloatArray, b: CaptureBox, camPos: FloatArray, current: Int?) {
+        val horizontalRadius = 0.5f * sqrt(b.width * b.width + b.depth * b.depth) + DOME_MARGIN_M
+        val verticalRadius = b.height / 2f + DOME_MARGIN_M
         val filled = coverage.snapshot()
-        batch.clear()
-        coverage.sectors.forEachIndexed { i, sector ->
-            if (i == current) return@forEachIndexed
-            val d = sector.direction()
-            batch.add(center[0] + d[0] * radius, center[1] + d[1] * radius, center[2] + d[2] * radius,
-                if (filled[i]) COLOR_FILLED else COLOR_EMPTY)
+        val toCamera = floatArrayOf(camPos[0] - center[0], camPos[1] - center[1], camPos[2] - center[2])
+        val dotSize = max(viewportWidth / 34f, 20f)
+
+        fun position(i: Int): FloatArray {
+            val d = coverage.sectors[i].direction()
+            return floatArrayOf(
+                center[0] + d[0] * horizontalRadius,
+                center[1] + d[1] * verticalRadius,
+                center[2] + d[2] * horizontalRadius,
+            )
         }
-        primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = 26f)
+
+        batch.clear()
+        coverage.sectors.indices.forEach { i ->
+            if (i == current) return@forEach
+            val d = coverage.sectors[i].direction()
+            val facing = d[0] * toCamera[0] + d[1] * toCamera[1] + d[2] * toCamera[2] > 0f
+            val base = if (filled[i]) COLOR_FILLED else COLOR_EMPTY
+            val color = if (facing) base else floatArrayOf(base[0], base[1], base[2], 0.35f)
+            batch.add(position(i), color)
+        }
+        primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = dotSize)
         if (current != null) {
-            val d = coverage.sectors[current].direction()
             batch.clear()
-            batch.add(center[0] + d[0] * radius, center[1] + d[1] * radius, center[2] + d[2] * radius,
-                if (filled[current]) COLOR_FILLED else COLOR_CURRENT)
-            primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = 48f)
+            batch.add(position(current), if (filled[current]) COLOR_FILLED else COLOR_CURRENT)
+            primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = dotSize * 1.7f)
+        }
+    }
+
+    private fun drawFeaturePoints(frame: Frame) {
+        frame.acquirePointCloud().use { cloud ->
+            val points = cloud.points
+            val count = points.remaining() / 4
+            if (count == 0) return
+            batch.clear()
+            for (i in 0 until count) {
+                if (points.get(i * 4 + 3) < 0.3f) continue
+                batch.add(points.get(i * 4), points.get(i * 4 + 1), points.get(i * 4 + 2), COLOR_FEATURE)
+            }
+            primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = max(viewportWidth / 120f, 6f))
+        }
+    }
+
+    private fun publishCoverage(sector: Int?, azimuthDeg: Float) {
+        val rounded = Math.round(azimuthDeg / AZIMUTH_STEP_DEG) * AZIMUTH_STEP_DEG
+        val current = _state.value
+        if (current.currentSector != sector || current.cameraAzimuthDeg != rounded) {
+            _state.update { it.copy(currentSector = sector, cameraAzimuthDeg = rounded) }
         }
     }
 
@@ -511,5 +566,7 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         val COLOR_EMPTY = floatArrayOf(1f, 1f, 1f, 0.7f)
         val COLOR_FILLED = floatArrayOf(0.3f, 1f, 0.4f, 0.95f)
         val COLOR_CURRENT = floatArrayOf(1f, 0.85f, 0.1f, 1f)
+        val COLOR_FEATURE = floatArrayOf(1f, 0.9f, 0.3f, 0.9f)
+        const val DOME_MARGIN_M = 0.04f
     }
 }
