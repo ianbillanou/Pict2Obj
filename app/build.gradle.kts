@@ -16,6 +16,16 @@ android {
         targetSdk = 35
         versionCode = buildNumber
         versionName = "0.1.$buildNumber"
+        ndk {
+            // 64-bit ARM phones only (S24 and every recent Android phone).
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
     }
 
     // Personal-use key committed on purpose: every CI build must be signed with the same key,
