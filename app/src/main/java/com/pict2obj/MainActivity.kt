@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.pict2obj.ui.arphoto.ArPhotoScreen
 import com.pict2obj.ui.capture.CaptureScreen
 import com.pict2obj.ui.home.HomeScreen
 import com.pict2obj.ui.scan.ScanScreen
@@ -27,7 +28,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Home, Capture, Scan }
+private enum class Screen { Home, Capture, Scan, ArPhoto }
 
 @Composable
 private fun Pict2ObjApp() {
@@ -45,7 +46,19 @@ private fun Pict2ObjApp() {
         Screen.Scan -> {
             val id = openScanId
             if (id != null) {
-                ScanScreen(scanId = id, onBack = { screen = Screen.Home })
+                ScanScreen(
+                    scanId = id,
+                    onBack = { screen = Screen.Home },
+                    onOpenArPhoto = { screen = Screen.ArPhoto },
+                )
+            } else {
+                LaunchedEffect(Unit) { screen = Screen.Home }
+            }
+        }
+        Screen.ArPhoto -> {
+            val id = openScanId
+            if (id != null) {
+                ArPhotoScreen(scanId = id, onBack = { screen = Screen.Scan })
             } else {
                 LaunchedEffect(Unit) { screen = Screen.Home }
             }

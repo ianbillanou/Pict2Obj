@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -55,6 +57,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pict2obj.R
 import com.pict2obj.mesh.MeshViewer
+import com.pict2obj.ui.arphoto.ArMediaSection
 import com.pict2obj.studio.nearest
 import java.io.File
 
@@ -62,6 +65,7 @@ import java.io.File
 fun ScanScreen(
     scanId: String,
     onBack: () -> Unit,
+    onOpenArPhoto: () -> Unit = {},
     viewModel: ScanViewModel = viewModel(key = scanId) {
         ScanViewModel(this[androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]!!, scanId)
     },
@@ -82,15 +86,16 @@ fun ScanScreen(
         }
     }
 
-    ScanContent(uiState = uiState, onBack = onBack, actions = viewModel)
+    ScanContent(uiState = uiState, onBack = onBack, onOpenArPhoto = onOpenArPhoto, actions = viewModel)
 }
 
 @Composable
-private fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, actions: ScanActions) {
+private fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, onOpenArPhoto: () -> Unit, actions: ScanActions) {
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .windowInsetsPadding(WindowInsets.safeDrawing)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -137,6 +142,10 @@ private fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, actions: ScanA
                         ScanTab.Splat -> Model(uiState, actions)
                     }
                 }
+            }
+            if (uiState.studio is StudioState.Ready) {
+                Spacer(Modifier.height(20.dp))
+                ArMediaSection(scanId = uiState.scanId, onOpenAr = onOpenArPhoto)
             }
         }
     }
