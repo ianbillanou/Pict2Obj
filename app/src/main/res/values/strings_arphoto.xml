@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ar_open">📷 Photo / vidéo en réalité augmentée</string>
+    <string name="ar_media_title">Photos et vidéos AR</string>
+    <string name="ar_media_empty">Pose l\'objet 3D à côté de l\'objet réel et prends une photo ou une vidéo.</string>
+    <string name="ar_loading_model">Chargement du modèle 3D…</string>
+    <string name="ar_model_error">Impossible de lire le modèle 3D de cet objet.</string>
+    <string name="ar_demo_notice">Le modèle 3D de cet objet n\'est pas encore créé : démo avec l\'orange.</string>
+    <string name="ar_permission">L\'appli a besoin de la caméra pour la réalité augmentée.</string>
+
+    <string name="ar_guidance_starting">Démarrage de la caméra…</string>
+    <string name="ar_guidance_find_surface">Bouge doucement le téléphone pour trouver la table ou le sol.</string>
+    <string name="ar_guidance_tap">Touche la table pour poser l\'objet 3D.</string>
+    <string name="ar_guidance_ready">1 doigt : déplacer · 2 doigts : tourner et agrandir · toucher : poser ailleurs</string>
+    <string name="ar_guidance_lost">Suivi perdu : vise la zone de l\'objet et bouge lentement.</string>
+    <string name="ar_guidance_dark">Trop sombre : allume la lumière.</string>
+    <string name="ar_guidance_fast">Bouge plus lentement.</string>
+    <string name="ar_guidance_detail">Vise une zone avec plus de détails (motifs, objets).</string>
+
+    <string name="ar_scale">Taille : %1$d %%</string>
+    <string name="ar_scale_reset">Taille réelle</string>
+    <string name="ar_photo">Photo</string>
+    <string name="ar_video_start">Vidéo</string>
+    <string name="ar_video_stop">Stop</string>
+    <string name="ar_recording">● REC %1$d:%2$02d</string>
+    <string name="ar_photo_saved">Photo enregistrée dans le dossier de l\'objet</string>
+    <string name="ar_video_saved">Vidéo enregistrée dans le dossier de l\'objet</string>
+    <string name="ar_save_failed">L\'enregistrement a échoué.</string>
+
+    <string name="ar_item_open">Ouvrir</string>
+    <string name="ar_item_share">Partager</string>
+    <string name="ar_item_gallery">Copier dans la galerie</string>
+    <string name="ar_item_delete">Supprimer</string>
+    <string name="ar_item_cancel">Annuler</string>
+    <string name="ar_item_video">Vidéo</string>
+    <string name="ar_gallery_done">Copié dans la galerie (album Pict2Obj)</string>
+    <string name="ar_gallery_failed">Impossible de copier dans la galerie.</string>
+    <string name="ar_share_chooser">Partager</string>
+</resources>
