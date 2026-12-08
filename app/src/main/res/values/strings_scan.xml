@@ -23,15 +23,23 @@
     <string name="scan_share_chooser">Envoyer les photos</string>
 
     <string name="scan_tab_3d">Objet 3D</string>
+    <string name="scan_tab_splat">Splat (essai)</string>
+    <string name="scan_mesh_explain">L\'appli fabrique un objet 3D classique (fichier .glb) à partir des photos détourées : il s\'ouvre dans un navigateur, sur Windows ou dans une annonce. Quelques secondes suffisent.</string>
+    <string name="scan_mesh_button">Créer l\'objet 3D</string>
+    <string name="scan_mesh_building">Fabrication de l\'objet 3D…</string>
+    <string name="scan_mesh_failed">La fabrication de l\'objet 3D a échoué.</string>
+    <string name="scan_mesh_redo">Refaire l\'objet 3D</string>
+    <string name="scan_share_image">Partager l\'image</string>
+    <string name="scan_share_glb">Partager le fichier .glb</string>
+    <string name="scan_share_ply">Partager le fichier .ply</string>
     <string name="scan_tab_photos">Photos 360°</string>
-    <string name="scan_model_explain">Étape 3 : le téléphone va construire l\'objet en vraie 3D à partir des photos détourées. Tu pourras ensuite le tourner dans tous les sens et l\'envoyer. Compte quelques minutes : laisse l\'appli ouverte pendant le calcul.</string>
+    <string name="scan_model_explain">Version expérimentale « Gaussian Splatting » : rendu plus réaliste à terme, mais encore flou, et le fichier .ply ne s\'ouvre que dans des visionneuses spéciales. Compte quelques minutes : laisse l\'appli ouverte pendant le calcul.</string>
     <string name="scan_model_button">Créer l\'objet 3D</string>
     <string name="scan_model_training_start">Préparation de la 3D…</string>
     <string name="scan_model_training">Construction de la 3D : %1$d %% · encore environ %2$d min</string>
     <string name="scan_model_keep_open">Laisse l\'appli ouverte, l\'écran reste allumé pendant le calcul.</string>
     <string name="scan_model_description">Objet en 3D</string>
     <string name="scan_model_hint">Glisse un doigt pour tourner, pince avec deux doigts pour zoomer.</string>
-    <string name="scan_model_share">Partager la 3D (image + fichier 3D)</string>
     <string name="scan_model_redo">Refaire la 3D</string>
     <string name="scan_model_failed">La construction de la 3D a échoué.</string>
     <string name="scan_model_share_chooser">Envoyer l\'objet 3D</string>

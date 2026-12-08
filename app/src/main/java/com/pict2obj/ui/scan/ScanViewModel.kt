@@ -8,6 +8,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.pict2obj.mesh.MeshBuilder
+import com.pict2obj.mesh.MeshFiles
 import com.pict2obj.recon.NativeSplat
 import com.pict2obj.recon.Reconstructor
 import com.pict2obj.recon.SplatCamera
@@ -35,7 +37,7 @@ import java.io.File
 
 sealed interface ScanEffect {
     data class ShareImages(val files: List<File>) : ScanEffect
-    data class ShareModel(val ply: File, val image: File) : ScanEffect
+    data class ShareFile(val file: File, val mimeType: String) : ScanEffect
 }
 
 @Stable
@@ -43,10 +45,14 @@ interface ScanActions {
     fun selectTab(tab: ScanTab)
     fun process()
     fun processSimplified()
+    fun createMesh()
+    fun shareMeshFile()
+    fun shareImage(image: Bitmap)
     fun createModel()
     fun orbit(dxPx: Float, dyPx: Float)
     fun zoomBy(factor: Float)
     fun shareModel()
+    fun shareModelImage()
     fun shareOne(frame: SpinFrame)
     fun shareSet(first: SpinFrame, count: Int)
 }
@@ -55,6 +61,8 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
     private val repository = ScanRepository(application)
     private val scanDir = repository.directory(scanId)
     private val modelFiles = SplatModelFiles.of(scanDir)
+    private val meshFiles = MeshFiles.of(scanDir)
+    private var meshJob: Job? = null
     private var processing: Job? = null
     private var training: Job? = null
 
@@ -78,7 +86,10 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
             renderRequests.receiveAsFlow().conflate().collectLatest { renderViewer() }
         }
         viewModelScope.launch {
-            if (withContext(Dispatchers.IO) { modelFiles.exists }) openViewer()
+            if (withContext(Dispatchers.IO) { modelFiles.exists }) openViewer(selectTab = false)
+            if (withContext(Dispatchers.IO) { meshFiles.exists }) {
+                _uiState.update { it.copy(mesh = MeshState.Ready(meshFiles.glb), tab = ScanTab.Mesh) }
+            }
         }
         viewModelScope.launch {
             val existing = withContext(Dispatchers.IO) { StudioViews.readOrNull(scanDir) }
@@ -97,10 +108,13 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
     override fun processSimplified() = startCutout(simplified = true)
 
     private fun startCutout(simplified: Boolean) {
-        if (processing?.isActive == true || training?.isActive == true) return
+        if (processing?.isActive == true || training?.isActive == true || meshJob?.isActive == true) return
         closeViewer()
         modelFiles.delete()
-        _uiState.update { it.copy(model = ModelState.None, tab = ScanTab.Photos, modelFrame = null) }
+        meshFiles.delete()
+        _uiState.update {
+            it.copy(model = ModelState.None, mesh = MeshState.None, tab = ScanTab.Photos, modelFrame = null)
+        }
         processing = viewModelScope.launch {
             val processor = CutoutProcessor(getApplication())
             try {
@@ -113,7 +127,12 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                         },
                     )
                 }
-                if (views.views.isEmpty()) setStudio(StudioState.Failed(StudioError.NothingFound)) else showViews(views)
+                if (views.views.isEmpty()) {
+                    setStudio(StudioState.Failed(StudioError.NothingFound))
+                } else {
+                    showViews(views)
+                    createMesh()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: com.google.mlkit.common.MlKitException) {
@@ -131,10 +150,60 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
         }
     }
 
+    override fun createMesh() {
+        if (meshJob?.isActive == true || processing?.isActive == true) return
+        meshJob = viewModelScope.launch {
+            _uiState.update { it.copy(mesh = MeshState.Building, tab = ScanTab.Mesh) }
+            try {
+                val glb = MeshBuilder().build(scanDir)
+                _uiState.update { it.copy(mesh = MeshState.Ready(glb)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Mesh failed", e)
+                _uiState.update { it.copy(mesh = MeshState.Failed) }
+            }
+        }
+    }
+
+    override fun shareMeshFile() {
+        val glb = (uiState.value.mesh as? MeshState.Ready)?.glb ?: return
+        shareFiles { listOf(glb) to "model/gltf-binary" }
+    }
+
+    override fun shareImage(image: Bitmap) {
+        shareFiles {
+            val jpg = File(getApplication<Application>().cacheDir, "vue3d.jpg")
+            jpg.outputStream().use { image.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            listOf(jpg) to "image/jpeg"
+        }
+    }
+
+    /** [prepare] runs on the IO dispatcher and returns the files and their MIME type. */
+    private fun shareFiles(prepare: () -> Pair<List<File>, String>) {
+        if (_uiState.value.isSharing) return
+        _uiState.update { it.copy(isSharing = true) }
+        viewModelScope.launch {
+            try {
+                val (files, mime) = withContext(Dispatchers.IO) {
+                    val (sources, type) = prepare()
+                    repository.copyForSharing(sources, prefix = scanId.removePrefix("scan_")) to type
+                }
+                if (files.size == 1 && mime != "image/jpeg") {
+                    _effects.send(ScanEffect.ShareFile(files[0], mime))
+                } else {
+                    _effects.send(ScanEffect.ShareImages(files))
+                }
+            } finally {
+                _uiState.update { it.copy(isSharing = false) }
+            }
+        }
+    }
+
     override fun createModel() {
         if (training?.isActive == true || processing?.isActive == true) return
         training = viewModelScope.launch {
-            _uiState.update { it.copy(model = ModelState.Training(0, Reconstructor.ITERATIONS, 0, null), tab = ScanTab.Model3D) }
+            _uiState.update { it.copy(model = ModelState.Training(0, Reconstructor.ITERATIONS, 0, null), tab = ScanTab.Splat) }
             try {
                 var lastPreview: androidx.compose.ui.graphics.ImageBitmap? = null
                 Reconstructor().reconstruct(scanDir) { p ->
@@ -153,7 +222,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
 
     override fun orbit(dxPx: Float, dyPx: Float) {
         azimuth -= dxPx * DEGREES_PER_PX
-        elevation = (elevation + dyPx * DEGREES_PER_PX).coerceIn(-10f, 89f)
+        elevation = (elevation + dyPx * DEGREES_PER_PX).coerceIn(3f, 89f) // never below the table: it was not photographed
         renderRequests.trySend(Unit)
     }
 
@@ -162,25 +231,16 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
         renderRequests.trySend(Unit)
     }
 
-    override fun shareModel() {
-        if (_uiState.value.isSharing) return
-        _uiState.update { it.copy(isSharing = true) }
+    override fun shareModel() = shareFiles { listOf(modelFiles.ply) to "application/octet-stream" }
+
+    override fun shareModelImage() {
         viewModelScope.launch {
-            try {
-                val image = withContext(Dispatchers.Default) { renderBitmap(SHARE_RENDER_SIZE) } ?: return@launch
-                val files = withContext(Dispatchers.IO) {
-                    val jpg = File(getApplication<Application>().cacheDir, "render.jpg")
-                    jpg.outputStream().use { image.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-                    repository.copyForSharing(listOf(modelFiles.ply, jpg), prefix = scanId.removePrefix("scan_"))
-                }
-                _effects.send(ScanEffect.ShareModel(files[0], files[1]))
-            } finally {
-                _uiState.update { it.copy(isSharing = false) }
-            }
+            val image = withContext(Dispatchers.Default) { renderBitmap(SHARE_RENDER_SIZE) } ?: return@launch
+            shareImage(image)
         }
     }
 
-    private suspend fun openViewer() {
+    private suspend fun openViewer(selectTab: Boolean = true) {
         val opened = withContext(Dispatchers.IO) {
             val vp = modelFiles.readViewpoint() ?: return@withContext null
             NativeSplat.load(modelFiles.model)?.let { it to vp }
@@ -197,7 +257,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
         azimuth = opened.second.azimuthDeg
         elevation = opened.second.elevationDeg
         zoom = 1f
-        _uiState.update { it.copy(model = ModelState.Ready, tab = ScanTab.Model3D) }
+        _uiState.update { it.copy(model = ModelState.Ready, tab = if (selectTab) ScanTab.Splat else it.tab) }
         renderRequests.trySend(Unit)
     }
 
