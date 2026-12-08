@@ -65,6 +65,9 @@ public:
     // Builds the initial gaussians by carving the box with the masks (visual hull).
     // Returns the number of gaussians created.
     int initFromMasks(int gridResolution = 64);
+    // Seeds flat gaussians on the visual-hull surface, coloured from the photos: a far better start
+    // than the voxel shell. Falls back to initFromMasks when the mesh is empty.
+    int initFromSurface(Vec3 objectCenter, float objectRadius, float floorY);
 
     // One optimisation step on a random view. Returns the L1 colour loss of that view.
     float step();
@@ -84,8 +87,10 @@ public:
     Gaussians& gaussiansMutable() { return g_; }
     // Exposed for the gradient check in the desktop test.
     // dOffset (optional, 2 floats): gradient w.r.t. a pixel shift of the whole view.
+    // exposure (optional, 6 floats: RGB gain, RGB bias) is applied to the object, not the white
+    // background; dExposure receives its gradient.
     float lossAndGrad(const Camera& cam, const View& target, Gaussians& grad, std::vector<float>* viewGrad2DNorm,
-                      float* dOffset = nullptr);
+                      float* dOffset = nullptr, const float* exposure = nullptr, float* dExposure = nullptr);
     // Per-view pixel shift learnt during training to absorb ARCore pose error.
     const std::vector<float>& viewOffsets() const { return offsets_; }
 
@@ -104,11 +109,14 @@ private:
     std::vector<std::vector<uint8_t>> dilated_;  // dilated masks, for carving and pruning
     std::vector<float> offsets_, offM1_, offM2_;
     std::vector<int> offSteps_;
+    // Per-view colour correction: phones change exposure and white balance between photos.
+    std::vector<float> exposure_, expM1_, expM2_;
     Gaussians g_;
     Gaussians m1_, m2_;
     std::vector<float> gradAccum_;
     std::vector<int> gradCount_;
     int iter_ = 0;
+    float maxLogScale_ = 1e9f;  // caps splat size: long streaks come from views that disagree
     std::mt19937 rng_;
 };
 

@@ -81,8 +81,11 @@ JNIEXPORT void JNICALL Java_com_pict2obj_recon_NativeSplat_nativeAddView(
     get(handle)->trainer->addView(std::move(view));
 }
 
-JNIEXPORT jint JNICALL Java_com_pict2obj_recon_NativeSplat_nativeInit(JNIEnv*, jclass, jlong handle) {
-    return get(handle)->trainer->initFromMasks(64);
+// object: centre xyz, radius, floor height.
+JNIEXPORT jint JNICALL Java_com_pict2obj_recon_NativeSplat_nativeInit(JNIEnv* env, jclass, jlong handle, jfloatArray object) {
+    float o[5];
+    env->GetFloatArrayRegion(object, 0, 5, o);
+    return get(handle)->trainer->initFromSurface(gs::Vec3{o[0], o[1], o[2]}, o[3], o[4]);
 }
 
 JNIEXPORT jfloat JNICALL Java_com_pict2obj_recon_NativeSplat_nativeStep(JNIEnv*, jclass, jlong handle, jint steps) {

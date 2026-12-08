@@ -41,7 +41,8 @@ class Reconstructor {
                     val argb = loadTrainingImage(File(dir, view.image), File(dir, view.mask)) ?: return@forEach
                     splat.addView(argb, TRAIN_SIZE, TRAIN_SIZE, SplatCamera.forStudioView(frame, view, studio.size, TRAIN_SIZE))
                 }
-                splat.initFromMasks()
+                val obj = studio.objectCenter
+                splat.initFromSurface(floatArrayOf(obj[0], obj[1], obj[2], studio.objectRadius, meta.boxBase[1]))
 
                 val target = studio.objectCenter
                 val distance = SplatCamera.framingDistance(studio.objectRadius * OBJECT_MARGIN)
@@ -88,7 +89,7 @@ class Reconstructor {
     }
 
     companion object {
-        const val ITERATIONS = 3000
+        const val ITERATIONS = 2000
         const val TRAIN_SIZE = 256
         const val OBJECT_MARGIN = 1.3f
         private const val CHUNK = 20

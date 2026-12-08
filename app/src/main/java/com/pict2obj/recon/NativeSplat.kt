@@ -13,7 +13,8 @@ class NativeSplat private constructor(private var handle: Long) : AutoCloseable 
     fun addView(argb: IntArray, width: Int, height: Int, camera: SplatCamera) =
         nativeAddView(checkHandle(), argb, width, height, camera.rotation, camera.translation, camera.affine)
 
-    fun initFromMasks(): Int = nativeInit(checkHandle())
+    /** Seeds the model on the object's surface; [obj] = centre xyz, radius, floor height. */
+    fun initFromSurface(obj: FloatArray): Int = nativeInit(checkHandle(), obj)
 
     fun step(count: Int): Float = nativeStep(checkHandle(), count)
 
@@ -45,7 +46,7 @@ class NativeSplat private constructor(private var handle: Long) : AutoCloseable 
             handle: Long, argb: IntArray, width: Int, height: Int,
             rotation: FloatArray, translation: FloatArray, affine: FloatArray,
         )
-        @JvmStatic private external fun nativeInit(handle: Long): Int
+        @JvmStatic private external fun nativeInit(handle: Long, obj: FloatArray): Int
         @JvmStatic private external fun nativeStep(handle: Long, steps: Int): Float
         @JvmStatic private external fun nativeCount(handle: Long): Int
         @JvmStatic private external fun nativeRender(
