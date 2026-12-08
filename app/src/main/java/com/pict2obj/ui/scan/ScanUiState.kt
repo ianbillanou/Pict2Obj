@@ -10,7 +10,7 @@ data class SpinFrame(val view: StudioView, val bitmap: ImageBitmap)
 sealed interface StudioState {
     data object Loading : StudioState
     data object NotProcessed : StudioState
-    data object DownloadingModel : StudioState
+    data class DownloadingModel(val percent: Int?) : StudioState
     data class Processing(val done: Int, val total: Int) : StudioState
     data class Ready(val frames: List<SpinFrame>) : StudioState
     data class Failed(val error: StudioError) : StudioState

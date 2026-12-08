@@ -103,12 +103,19 @@ private fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, actions: ScanA
             when (val studio = uiState.studio) {
                 StudioState.Loading -> Progress(stringResource(R.string.scan_loading), null)
                 StudioState.NotProcessed -> NotProcessed(actions::process)
-                StudioState.DownloadingModel -> Progress(stringResource(R.string.scan_downloading_model), null)
+                is StudioState.DownloadingModel -> Progress(
+                    if (studio.percent == null) {
+                        stringResource(R.string.scan_downloading_model)
+                    } else {
+                        stringResource(R.string.scan_downloading_model_percent, studio.percent)
+                    },
+                    studio.percent?.let { it / 100f },
+                )
                 is StudioState.Processing -> Progress(
                     stringResource(R.string.scan_processing, studio.done, studio.total),
                     if (studio.total > 0) studio.done.toFloat() / studio.total else null,
                 )
-                is StudioState.Failed -> Failed(studio.error, actions::process)
+                is StudioState.Failed -> Failed(studio.error, actions::process, actions::processSimplified)
                 is StudioState.Ready -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
@@ -160,7 +167,7 @@ private fun Progress(label: String, fraction: Float?) {
 }
 
 @Composable
-private fun Failed(error: StudioError, onRetry: () -> Unit) {
+private fun Failed(error: StudioError, onRetry: () -> Unit, onSimplified: () -> Unit) {
     val message = when (error) {
         StudioError.ModelUnavailable -> R.string.scan_error_model
         StudioError.NothingFound -> R.string.scan_error_nothing
@@ -169,6 +176,17 @@ private fun Failed(error: StudioError, onRetry: () -> Unit) {
     Text(stringResource(message), color = MaterialTheme.colorScheme.error)
     Spacer(Modifier.height(16.dp))
     Button(onClick = onRetry) { Text(stringResource(R.string.scan_retry)) }
+    if (error == StudioError.ModelUnavailable) {
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onSimplified, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.scan_simplified))
+        }
+        Text(
+            stringResource(R.string.scan_simplified_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable

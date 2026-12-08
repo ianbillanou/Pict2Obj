@@ -7,8 +7,11 @@
     <string name="scan_cutout_explain">Étape 2 : l\'appli va enlever le fond et la table sur chaque photo, puis te montrer l\'objet en 360° (tu le fais tourner avec le doigt). Compte une à deux minutes.</string>
     <string name="scan_cutout_button">Détourer l\'objet</string>
     <string name="scan_downloading_model">Téléchargement de l\'outil de détourage (une seule fois)…</string>
+    <string name="scan_downloading_model_percent">Téléchargement de l\'outil de détourage : %1$d %%</string>
+    <string name="scan_simplified">Continuer sans l\'outil (détourage simplifié)</string>
+    <string name="scan_simplified_hint">Le détourage simplifié marche bien si l\'objet a une couleur différente de la table.</string>
     <string name="scan_processing">Détourage des photos : %1$d / %2$d</string>
-    <string name="scan_error_model">L\'outil de détourage n\'a pas pu être téléchargé. Vérifie la connexion internet et réessaie.</string>
+    <string name="scan_error_model">L\'outil de détourage n\'a pas pu être téléchargé. Vérifie la connexion internet (de préférence en wifi) et que les services Google Play sont à jour, puis réessaie.</string>
     <string name="scan_error_nothing">Aucun objet trouvé dans les photos. Vérifie que la boîte entourait bien l\'objet.</string>
     <string name="scan_error_unknown">Le détourage a échoué.</string>
     <string name="scan_retry">Réessayer</string>

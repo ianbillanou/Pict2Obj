@@ -7,13 +7,17 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import com.google.android.gms.common.moduleinstall.InstallStatusListener
 import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate
 import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import com.pict2obj.scans.ScanFrame
 import com.pict2obj.scans.ScanMetadata
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -25,11 +29,12 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 sealed interface CutoutProgress {
-    data object DownloadingModel : CutoutProgress
+    /** [percent] is null while Google Play has not started the download. */
+    data class DownloadingModel(val percent: Int?) : CutoutProgress
     data class Frame(val done: Int, val total: Int) : CutoutProgress
 }
 
-class ModelUnavailableException : Exception("Subject segmentation model could not be downloaded")
+class ModelUnavailableException(cause: Throwable?) : Exception("Subject segmentation model could not be downloaded", cause)
 
 /**
  * Step 2: removes the background of every photo with ML Kit subject segmentation restricted to the
@@ -39,13 +44,16 @@ class ModelUnavailableException : Exception("Subject segmentation model could no
  * and measures each photo's pose error; the second frames each photo on the object.
  */
 class CutoutProcessor(context: Context) {
+    private var useColorSegmenter = false
     private val moduleInstall = ModuleInstall.getClient(context.applicationContext)
     private val segmenter = SubjectSegmentation.getClient(
         SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build(),
     )
 
-    suspend fun process(scanDir: File, onProgress: (CutoutProgress) -> Unit): StudioViews {
-        ensureModel(onProgress)
+    /** With [simplified], ML Kit is skipped and [ColorSegmenter] is used instead. */
+    suspend fun process(scanDir: File, simplified: Boolean, onProgress: (CutoutProgress) -> Unit): StudioViews {
+        useColorSegmenter = simplified
+        if (!simplified) ensureModel(onProgress)
         return withContext(Dispatchers.Default) {
             val meta = ScanMetadata.read(scanDir)
             val outDir = StudioViews.directory(scanDir).apply {
@@ -85,13 +93,46 @@ class CutoutProcessor(context: Context) {
 
     private suspend fun ensureModel(onProgress: (CutoutProgress) -> Unit) {
         if (moduleInstall.areModulesAvailable(segmenter).await().areModulesAvailable()) return
-        onProgress(CutoutProgress.DownloadingModel)
-        moduleInstall.installModules(ModuleInstallRequest.newBuilder().addApi(segmenter).build()).await()
-        repeat(MODEL_WAIT_SECONDS) {
-            if (moduleInstall.areModulesAvailable(segmenter).await().areModulesAvailable()) return
-            delay(1_000)
+        onProgress(CutoutProgress.DownloadingModel(null))
+        val finished = CompletableDeferred<Boolean>()
+        var lastChange = System.currentTimeMillis()
+        val listener = InstallStatusListener { update ->
+            lastChange = System.currentTimeMillis()
+            when (update.installState) {
+                ModuleInstallStatusUpdate.InstallState.STATE_COMPLETED -> finished.complete(true)
+                ModuleInstallStatusUpdate.InstallState.STATE_FAILED,
+                ModuleInstallStatusUpdate.InstallState.STATE_CANCELED -> finished.complete(false)
+                else -> update.progressInfo?.let { info ->
+                    if (info.totalBytesToDownload > 0) {
+                        onProgress(
+                            CutoutProgress.DownloadingModel(
+                                (100 * info.bytesDownloaded / info.totalBytesToDownload).toInt(),
+                            ),
+                        )
+                    }
+                }
+            }
         }
-        throw ModelUnavailableException()
+        try {
+            val response = moduleInstall.installModules(
+                ModuleInstallRequest.newBuilder().addApi(segmenter).setListener(listener).build(),
+            ).await()
+            if (response.areModulesAlreadyInstalled()) return
+            // Gives up after a while without any news from Google Play.
+            while (!finished.isCompleted) {
+                if (System.currentTimeMillis() - lastChange > MODEL_STALL_MS) break
+                delay(500)
+                if (moduleInstall.areModulesAvailable(segmenter).await().areModulesAvailable()) return
+            }
+            if (finished.isCompleted && finished.await()) return
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw ModelUnavailableException(e)
+        } finally {
+            moduleInstall.unregisterListener(listener)
+        }
+        throw ModelUnavailableException(null)
     }
 
     private suspend fun processFrame(
@@ -175,16 +216,21 @@ class CutoutProcessor(context: Context) {
         }
         photo.recycle()
         val hull = boxHull(corners, matrix, size)
-        val confidence = segmenter.process(InputImage.fromBitmap(view, 0)).await().foregroundConfidenceMask
-        if (confidence == null) {
-            view.recycle()
-            return null
-        }
-        val alpha = FloatArray(size * size)
-        confidence.rewind()
-        for (i in alpha.indices) {
-            val c = confidence.get()
-            alpha[i] = if (hull[i]) c else 0f
+        val alpha = if (useColorSegmenter) {
+            val pixels = IntArray(size * size)
+            view.getPixels(pixels, 0, size, 0, 0, size, size)
+            ColorSegmenter.segment(pixels, hull, size)
+        } else {
+            val confidence = segmenter.process(InputImage.fromBitmap(view, 0)).await().foregroundConfidenceMask
+            if (confidence == null) {
+                view.recycle()
+                return null
+            }
+            confidence.rewind()
+            FloatArray(size * size) { i ->
+                val c = confidence.get()
+                if (hull[i]) c else 0f
+            }
         }
         keepMainParts(alpha, size)
         return view to alpha
@@ -283,7 +329,7 @@ class CutoutProcessor(context: Context) {
         private const val OBJECT_MARGIN = 1.25f
         private const val HULL_MARGIN = 0.03f
         private const val MIN_PART_RATIO = 0.15f
-        private const val MODEL_WAIT_SECONDS = 180
+        private const val MODEL_STALL_MS = 120_000L
         private val BOX_FACES = listOf(
             intArrayOf(0, 1, 2, 3), intArrayOf(4, 5, 6, 7),
             intArrayOf(0, 1, 5, 4), intArrayOf(1, 2, 6, 5), intArrayOf(2, 3, 7, 6), intArrayOf(3, 0, 4, 7),

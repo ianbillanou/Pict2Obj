@@ -42,6 +42,7 @@ sealed interface ScanEffect {
 interface ScanActions {
     fun selectTab(tab: ScanTab)
     fun process()
+    fun processSimplified()
     fun createModel()
     fun orbit(dxPx: Float, dyPx: Float)
     fun zoomBy(factor: Float)
@@ -91,7 +92,11 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
 
     override fun selectTab(tab: ScanTab) = _uiState.update { it.copy(tab = tab) }
 
-    override fun process() {
+    override fun process() = startCutout(simplified = false)
+
+    override fun processSimplified() = startCutout(simplified = true)
+
+    private fun startCutout(simplified: Boolean) {
         if (processing?.isActive == true || training?.isActive == true) return
         closeViewer()
         modelFiles.delete()
@@ -100,10 +105,10 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
             val processor = CutoutProcessor(getApplication())
             try {
                 setStudio(StudioState.Processing(0, 0))
-                val views = processor.process(scanDir) { progress ->
+                val views = processor.process(scanDir, simplified) { progress ->
                     setStudio(
                         when (progress) {
-                            CutoutProgress.DownloadingModel -> StudioState.DownloadingModel
+                            is CutoutProgress.DownloadingModel -> StudioState.DownloadingModel(progress.percent)
                             is CutoutProgress.Frame -> StudioState.Processing(progress.done, progress.total)
                         },
                     )
@@ -111,7 +116,11 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                 if (views.views.isEmpty()) setStudio(StudioState.Failed(StudioError.NothingFound)) else showViews(views)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: com.google.mlkit.common.MlKitException) {
+                Log.w(TAG, "Segmentation failed", e)
+                setStudio(StudioState.Failed(StudioError.ModelUnavailable))
             } catch (e: ModelUnavailableException) {
+                Log.w(TAG, "Segmentation model unavailable", e)
                 setStudio(StudioState.Failed(StudioError.ModelUnavailable))
             } catch (e: Exception) {
                 Log.e(TAG, "Cut-out failed", e)
