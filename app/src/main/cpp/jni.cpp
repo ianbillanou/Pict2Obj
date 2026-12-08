@@ -1,10 +1,13 @@
 #include <android/log.h>
 #include <jni.h>
 
+#include <cstring>
 #include <memory>
+#include <vector>
 #include <string>
 
 #include "gs/gs.h"
+#include "gs/mesh.h"
 
 namespace {
 
@@ -117,6 +120,46 @@ JNIEXPORT jboolean JNICALL Java_com_pict2obj_recon_NativeSplat_nativeSave(
 
 JNIEXPORT void JNICALL Java_com_pict2obj_recon_NativeSplat_nativeRelease(JNIEnv*, jclass, jlong handle) {
     delete get(handle);
+}
+
+// views: ARGB int arrays (alpha = mask), all size×size. cameras: 18 floats per view (R, t, A).
+// params: object centre xyz, radius, floor height.
+JNIEXPORT jint JNICALL Java_com_pict2obj_recon_NativeMesh_nativeBuild(
+    JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params, jstring glbPath) {
+    const int count = env->GetArrayLength(pixels);
+    std::vector<float> cams(count * 18);
+    env->GetFloatArrayRegion(cameras, 0, count * 18, cams.data());
+    float p[5];
+    env->GetFloatArrayRegion(params, 0, 5, p);
+    std::vector<gs::View> views(count);
+    for (int v = 0; v < count; ++v) {
+        gs::View& view = views[v];
+        std::memcpy(view.cam.R, &cams[v * 18], 9 * sizeof(float));
+        std::memcpy(view.cam.t, &cams[v * 18 + 9], 3 * sizeof(float));
+        std::memcpy(view.cam.A, &cams[v * 18 + 12], 6 * sizeof(float));
+        view.cam.width = view.cam.height = size;
+        auto arr = static_cast<jintArray>(env->GetObjectArrayElement(pixels, v));
+        const int n = size * size;
+        view.rgb.resize(n * 3);
+        view.alpha.resize(n);
+        jint* px = env->GetIntArrayElements(arr, nullptr);
+        for (int i = 0; i < n; ++i) {
+            uint32_t c = static_cast<uint32_t>(px[i]);
+            view.alpha[i] = static_cast<uint8_t>(c >> 24);
+            view.rgb[i * 3] = static_cast<uint8_t>(c >> 16);
+            view.rgb[i * 3 + 1] = static_cast<uint8_t>(c >> 8);
+            view.rgb[i * 3 + 2] = static_cast<uint8_t>(c);
+        }
+        env->ReleaseIntArrayElements(arr, px, JNI_ABORT);
+        env->DeleteLocalRef(arr);
+    }
+    gs::MeshParams mp;
+    mp.center = gs::Vec3{p[0], p[1], p[2]};
+    mp.radius = p[3];
+    mp.floorY = p[4];
+    gs::Mesh mesh = gs::buildMesh(views, mp, 0);
+    if (!gs::writeGlb(mesh, mp.floorY, str(env, glbPath))) return 0;
+    return static_cast<jint>(mesh.position.size());
 }
 
 }  // extern "C"

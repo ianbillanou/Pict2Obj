@@ -32,11 +32,19 @@ sealed interface ModelState {
     data object Failed : ModelState
 }
 
-enum class ScanTab { Photos, Model3D }
+sealed interface MeshState {
+    data object None : MeshState
+    data object Building : MeshState
+    data class Ready(val glb: java.io.File) : MeshState
+    data object Failed : MeshState
+}
+
+enum class ScanTab { Mesh, Splat, Photos }
 
 data class ScanUiState(
     val scanId: String,
     val studio: StudioState = StudioState.Loading,
+    val mesh: MeshState = MeshState.None,
     val model: ModelState = ModelState.None,
     val tab: ScanTab = ScanTab.Photos,
     val modelFrame: ImageBitmap? = null,

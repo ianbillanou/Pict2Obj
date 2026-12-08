@@ -37,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pict2obj.R
+import com.pict2obj.mesh.MeshViewer
 import com.pict2obj.ui.arphoto.ArMediaSection
 import com.pict2obj.studio.nearest
 import java.io.File
@@ -78,7 +80,7 @@ fun ScanScreen(
             viewModel.effects.collect { effect ->
                 when (effect) {
                     is ScanEffect.ShareImages -> shareImages(context, effect.files)
-                    is ScanEffect.ShareModel -> shareModel(context, effect.ply, effect.image)
+                    is ScanEffect.ShareFile -> shareFile(context, effect.file, effect.mimeType)
                 }
             }
         }
@@ -123,16 +125,9 @@ private fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, onOpenArPhoto:
                 is StudioState.Failed -> Failed(studio.error, actions::process, actions::processSimplified)
                 is StudioState.Ready -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = uiState.tab == ScanTab.Model3D,
-                            onClick = { actions.selectTab(ScanTab.Model3D) },
-                            label = { Text(stringResource(R.string.scan_tab_3d)) },
-                        )
-                        FilterChip(
-                            selected = uiState.tab == ScanTab.Photos,
-                            onClick = { actions.selectTab(ScanTab.Photos) },
-                            label = { Text(stringResource(R.string.scan_tab_photos)) },
-                        )
+                        TabChip(uiState.tab, ScanTab.Mesh, R.string.scan_tab_3d, actions)
+                        TabChip(uiState.tab, ScanTab.Splat, R.string.scan_tab_splat, actions)
+                        TabChip(uiState.tab, ScanTab.Photos, R.string.scan_tab_photos, actions)
                     }
                     Spacer(Modifier.height(8.dp))
                     when (uiState.tab) {
@@ -143,7 +138,8 @@ private fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, onOpenArPhoto:
                             { actions.shareSet(it, SHARE_SET_SIZE) },
                             actions::process,
                         )
-                        ScanTab.Model3D -> Model(uiState, actions)
+                        ScanTab.Mesh -> MeshTab(uiState, actions)
+                        ScanTab.Splat -> Model(uiState, actions)
                     }
                 }
             }
@@ -334,11 +330,14 @@ private fun Model(uiState: ScanUiState, actions: ScanActions) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(16.dp))
-            Button(
-                onClick = actions::shareModel,
-                enabled = !uiState.isSharing,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) { Text(stringResource(R.string.scan_model_share)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = actions::shareModelImage, enabled = !uiState.isSharing, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.scan_share_image))
+                }
+                Button(onClick = actions::shareModel, enabled = !uiState.isSharing, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.scan_share_ply))
+                }
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = actions::createModel, enabled = !uiState.isSharing, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.scan_model_redo))
@@ -352,15 +351,74 @@ private fun Model(uiState: ScanUiState, actions: ScanActions) {
     }
 }
 
-private fun shareModel(context: Context, ply: File, image: File) {
-    val authority = "${context.packageName}.fileprovider"
-    val uris = arrayListOf(FileProvider.getUriForFile(context, authority, image), FileProvider.getUriForFile(context, authority, ply))
-    val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-        type = "*/*"
-        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+private fun shareFile(context: Context, file: File, mimeType: String) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = mimeType
+        putExtra(Intent.EXTRA_STREAM, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(send, context.getString(R.string.scan_model_share_chooser)))
+}
+
+@Composable
+private fun TabChip(current: ScanTab, tab: ScanTab, label: Int, actions: ScanActions) {
+    FilterChip(
+        selected = current == tab,
+        onClick = { actions.selectTab(tab) },
+        label = { Text(stringResource(label)) },
+    )
+}
+
+@Composable
+private fun MeshTab(uiState: ScanUiState, actions: ScanActions) {
+    when (val mesh = uiState.mesh) {
+        MeshState.None -> {
+            Text(stringResource(R.string.scan_mesh_explain), style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = actions::createMesh, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text(stringResource(R.string.scan_mesh_button), style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        MeshState.Building -> Progress(stringResource(R.string.scan_mesh_building), null)
+        MeshState.Failed -> {
+            Text(stringResource(R.string.scan_mesh_failed), color = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = actions::createMesh) { Text(stringResource(R.string.scan_retry)) }
+        }
+        is MeshState.Ready -> {
+            var capture by remember { mutableStateOf<(((android.graphics.Bitmap) -> Unit) -> Unit)?>(null) }
+            MeshViewer(
+                glb = mesh.glb,
+                onCaptureReady = { capture = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(16.dp)),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.scan_model_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { capture?.invoke { bitmap -> actions.shareImage(bitmap) } },
+                    enabled = !uiState.isSharing && capture != null,
+                    modifier = Modifier.weight(1f),
+                ) { Text(stringResource(R.string.scan_share_image)) }
+                Button(onClick = actions::shareMeshFile, enabled = !uiState.isSharing, modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.scan_share_glb))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = actions::createMesh, enabled = !uiState.isSharing, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.scan_mesh_redo))
+            }
+        }
+    }
 }
 
 private fun shareImages(context: Context, files: List<File>) {
