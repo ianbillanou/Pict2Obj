@@ -65,6 +65,7 @@ import com.pict2obj.capture.CaptureBox
 import com.pict2obj.capture.CaptureEngine
 import com.pict2obj.capture.CaptureEngineState
 import com.pict2obj.capture.CaptureEvent
+import com.pict2obj.capture.CoverageModel
 import com.pict2obj.capture.CapturePhase
 import com.pict2obj.capture.EngineError
 import com.pict2obj.capture.Guidance
@@ -136,6 +137,7 @@ private fun ArCapture(onExit: () -> Unit) {
         )
         CaptureOverlay(
             state = state,
+            sectors = engine.sectors,
             onBoxChange = engine::updateBox,
             onConfirmBox = engine::startCapture,
             onManualShot = engine::requestManualShot,
@@ -162,6 +164,7 @@ private fun createArSurface(context: Context, engine: CaptureEngine) = GLSurface
 @Composable
 private fun CaptureOverlay(
     state: CaptureEngineState,
+    sectors: List<CoverageModel.Sector>,
     onBoxChange: (CaptureBox) -> Unit,
     onConfirmBox: () -> Unit,
     onManualShot: () -> Unit,
@@ -198,7 +201,18 @@ private fun CaptureOverlay(
                     )
                 }
             }
-            TextButton(onClick = onExit) { Text(stringResource(R.string.capture_close), color = Color.White) }
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = onExit) { Text(stringResource(R.string.capture_close), color = Color.White) }
+                if (state.phase == CapturePhase.Capturing) {
+                    CoverageMap(
+                        sectors = sectors,
+                        filled = state.coverage,
+                        currentSector = state.currentSector,
+                        cameraAzimuthDeg = state.cameraAzimuthDeg,
+                        modifier = Modifier.size(128.dp).padding(4.dp),
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.weight(1f))

@@ -13,6 +13,7 @@ class PrimitiveRenderer {
     private var colorAttr = 0
     private var mvpUniform = 0
     private var pointSizeUniform = 0
+    private var roundUniform = 0
     private var buffer: FloatBuffer = GlUtil.floatBuffer(1024)
 
     fun createOnGlThread() {
@@ -21,6 +22,7 @@ class PrimitiveRenderer {
         colorAttr = GLES20.glGetAttribLocation(program, "a_Color")
         mvpUniform = GLES20.glGetUniformLocation(program, "u_Mvp")
         pointSizeUniform = GLES20.glGetUniformLocation(program, "u_PointSize")
+        roundUniform = GLES20.glGetUniformLocation(program, "u_RoundPoints")
     }
 
     fun draw(mode: Int, vertices: FloatArray, viewProjection: FloatArray, pointSize: Float = 1f, lineWidth: Float = 1f) {
@@ -32,6 +34,7 @@ class PrimitiveRenderer {
         GLES20.glUseProgram(program)
         GLES20.glUniformMatrix4fv(mvpUniform, 1, false, viewProjection, 0)
         GLES20.glUniform1f(pointSizeUniform, pointSize)
+        GLES20.glUniform1f(roundUniform, if (mode == GLES20.GL_POINTS) 1f else 0f)
         GLES20.glLineWidth(lineWidth)
 
         val stride = FLOATS_PER_VERTEX * 4
@@ -63,9 +66,17 @@ class PrimitiveRenderer {
         """
         private const val FRAGMENT_SHADER = """
             precision mediump float;
+            uniform float u_RoundPoints;
             varying vec4 v_Color;
             void main() {
-                gl_FragColor = v_Color;
+                if (u_RoundPoints > 0.5) {
+                    // Round dot with a dark rim so it stays visible on light and dark backgrounds.
+                    float d = length(gl_PointCoord - vec2(0.5)) * 2.0;
+                    if (d > 1.0) discard;
+                    gl_FragColor = d > 0.72 ? vec4(0.0, 0.0, 0.0, 0.85 * v_Color.a + 0.15) : v_Color;
+                } else {
+                    gl_FragColor = v_Color;
+                }
             }
         """
     }

@@ -34,8 +34,8 @@
 
     <!-- Guidance -->
     <string name="guidance_starting">Démarrage de la caméra…</string>
-    <string name="guidance_find_surface">Bouge doucement le téléphone pour détecter la table.</string>
-    <string name="guidance_tap_box">Touche l\'écran à l\'endroit où se trouve l\'objet.</string>
+    <string name="guidance_find_surface">Vise la table autour de l\'objet et bouge lentement de gauche à droite. Les petits points jaunes montrent ce que le téléphone reconnaît.</string>
+    <string name="guidance_tap_box">Touche le bas de l\'objet, là où il touche la table.</string>
     <string name="guidance_adjust_box">Ajuste la boîte pour qu\'elle entoure tout l\'objet, puis valide. Touche ailleurs pour la déplacer.</string>
     <string name="guidance_tracking_lost">Suivi perdu : reviens vers l\'objet lentement.</string>
     <string name="guidance_too_dark">Trop sombre : allume la lumière.</string>
