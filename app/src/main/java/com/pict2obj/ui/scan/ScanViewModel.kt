@@ -159,7 +159,8 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                 _uiState.update { it.copy(mesh = MeshState.Ready(glb)) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable: a native-library problem must not close the app.
                 Log.e(TAG, "Mesh failed", e)
                 _uiState.update { it.copy(mesh = MeshState.Failed) }
             }
