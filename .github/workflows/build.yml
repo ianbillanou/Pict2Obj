@@ -21,6 +21,9 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Check JNI bindings
+        run: python3 tools/check_jni.py
+
       - name: Build
         run: ./gradlew assembleRelease --stacktrace
 

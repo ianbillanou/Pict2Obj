@@ -124,7 +124,7 @@ JNIEXPORT void JNICALL Java_com_pict2obj_recon_NativeSplat_nativeRelease(JNIEnv*
 
 // views: ARGB int arrays (alpha = mask), all size×size. cameras: 18 floats per view (R, t, A).
 // params: object centre xyz, radius, floor height.
-JNIEXPORT jint JNICALL Java_com_pict2obj_recon_NativeMesh_nativeBuild(
+JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params, jstring glbPath) {
     const int count = env->GetArrayLength(pixels);
     std::vector<float> cams(count * 18);
