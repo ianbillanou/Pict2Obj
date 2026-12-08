@@ -1,0 +1,233 @@
+package com.pict2obj.ui.scan
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.pict2obj.R
+import com.pict2obj.studio.nearest
+import java.io.File
+
+@Composable
+fun ScanScreen(
+    scanId: String,
+    onBack: () -> Unit,
+    viewModel: ScanViewModel = viewModel(key = scanId) {
+        ScanViewModel(this[androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]!!, scanId)
+    },
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+    BackHandler(onBack = onBack)
+    LaunchedEffect(Unit) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.effects.collect { effect ->
+                when (effect) {
+                    is ScanEffect.ShareImages -> shareImages(context, effect.files)
+                }
+            }
+        }
+    }
+
+    ScanContent(
+        uiState = uiState,
+        onBack = onBack,
+        onProcess = viewModel::process,
+        onShareOne = viewModel::shareOne,
+        onShareSet = { viewModel.shareSet(it, SHARE_SET_SIZE) },
+    )
+}
+
+@Composable
+private fun ScanContent(
+    uiState: ScanUiState,
+    onBack: () -> Unit,
+    onProcess: () -> Unit,
+    onShareOne: (SpinFrame) -> Unit,
+    onShareSet: (SpinFrame) -> Unit,
+) {
+    Surface(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text(stringResource(R.string.scan_back)) }
+                Text(
+                    uiState.scanId.removePrefix("scan_"),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            when (val studio = uiState.studio) {
+                StudioState.Loading -> Progress(stringResource(R.string.scan_loading), null)
+                StudioState.NotProcessed -> NotProcessed(onProcess)
+                StudioState.DownloadingModel -> Progress(stringResource(R.string.scan_downloading_model), null)
+                is StudioState.Processing -> Progress(
+                    stringResource(R.string.scan_processing, studio.done, studio.total),
+                    if (studio.total > 0) studio.done.toFloat() / studio.total else null,
+                )
+                is StudioState.Failed -> Failed(studio.error, onProcess)
+                is StudioState.Ready -> Spin(studio.frames, uiState.isSharing, onShareOne, onShareSet, onProcess)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotProcessed(onProcess: () -> Unit) {
+    Text(stringResource(R.string.scan_cutout_explain), style = MaterialTheme.typography.bodyLarge)
+    Spacer(Modifier.height(20.dp))
+    Button(onClick = onProcess, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+        Text(stringResource(R.string.scan_cutout_button), style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun Progress(label: String, fraction: Float?) {
+    Text(label, style = MaterialTheme.typography.bodyLarge)
+    Spacer(Modifier.height(12.dp))
+    if (fraction == null) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    } else {
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun Failed(error: StudioError, onRetry: () -> Unit) {
+    val message = when (error) {
+        StudioError.ModelUnavailable -> R.string.scan_error_model
+        StudioError.NothingFound -> R.string.scan_error_nothing
+        StudioError.Unknown -> R.string.scan_error_unknown
+    }
+    Text(stringResource(message), color = MaterialTheme.colorScheme.error)
+    Spacer(Modifier.height(16.dp))
+    Button(onClick = onRetry) { Text(stringResource(R.string.scan_retry)) }
+}
+
+@Composable
+private fun Spin(
+    frames: List<SpinFrame>,
+    isSharing: Boolean,
+    onShareOne: (SpinFrame) -> Unit,
+    onShareSet: (SpinFrame) -> Unit,
+    onRedo: () -> Unit,
+) {
+    val views = remember(frames) { frames.map { it.view } }
+    val elevationRange = remember(views) {
+        views.minOf { it.elevationDeg }..views.maxOf { it.elevationDeg }
+    }
+    var azimuth by remember(frames) { mutableFloatStateOf(views.first().azimuthDeg) }
+    var elevation by remember(frames) {
+        mutableFloatStateOf(views.map { it.elevationDeg }.sorted()[views.size / 2])
+    }
+    val current = frames[views.nearest(azimuth, elevation)]
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White)
+            .pointerInput(frames) {
+                detectDragGestures { change, drag ->
+                    change.consume()
+                    azimuth -= drag.x * DEGREES_PER_PX
+                    elevation = (elevation + drag.y * DEGREES_PER_PX)
+                        .coerceIn(elevationRange.start, elevationRange.endInclusive)
+                }
+            },
+    ) {
+        Image(
+            bitmap = current.bitmap,
+            contentDescription = stringResource(R.string.scan_spin_description),
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(
+        stringResource(R.string.scan_spin_hint, frames.size),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = { onShareSet(current) },
+        enabled = !isSharing,
+        modifier = Modifier.fillMaxWidth().height(52.dp),
+    ) { Text(stringResource(R.string.scan_share_set, SHARE_SET_SIZE)) }
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { onShareOne(current) }, enabled = !isSharing, modifier = Modifier.weight(1f)) {
+            Text(stringResource(R.string.scan_share_one))
+        }
+        OutlinedButton(onClick = onRedo, enabled = !isSharing, modifier = Modifier.weight(1f)) {
+            Text(stringResource(R.string.scan_redo))
+        }
+    }
+}
+
+private fun shareImages(context: Context, files: List<File>) {
+    val uris = ArrayList<Uri>(files.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) })
+    val send = if (uris.size == 1) {
+        Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris.first())
+    } else {
+        Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+    }.apply {
+        type = "image/jpeg"
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(send, context.getString(R.string.scan_share_chooser)))
+}
+
+private const val DEGREES_PER_PX = 0.35f
+private const val SHARE_SET_SIZE = 8

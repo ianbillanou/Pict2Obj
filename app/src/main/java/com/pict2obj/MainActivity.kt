@@ -5,12 +5,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.pict2obj.ui.capture.CaptureScreen
 import com.pict2obj.ui.home.HomeScreen
+import com.pict2obj.ui.scan.ScanScreen
 import com.pict2obj.ui.theme.Pict2ObjTheme
 
 class MainActivity : ComponentActivity() {
@@ -25,13 +27,28 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Home, Capture }
+private enum class Screen { Home, Capture, Scan }
 
 @Composable
 private fun Pict2ObjApp() {
     var screen by rememberSaveable { mutableStateOf(Screen.Home) }
+    var openScanId by rememberSaveable { mutableStateOf<String?>(null) }
     when (screen) {
-        Screen.Home -> HomeScreen(onNewScan = { screen = Screen.Capture })
+        Screen.Home -> HomeScreen(
+            onNewScan = { screen = Screen.Capture },
+            onOpenScan = { id ->
+                openScanId = id
+                screen = Screen.Scan
+            },
+        )
         Screen.Capture -> CaptureScreen(onExit = { screen = Screen.Home })
+        Screen.Scan -> {
+            val id = openScanId
+            if (id != null) {
+                ScanScreen(scanId = id, onBack = { screen = Screen.Home })
+            } else {
+                LaunchedEffect(Unit) { screen = Screen.Home }
+            }
+        }
     }
 }

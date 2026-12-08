@@ -55,7 +55,7 @@ import com.pict2obj.scans.ScanSummary
 import java.io.File
 
 @Composable
-fun HomeScreen(onNewScan: () -> Unit, viewModel: HomeViewModel = viewModel()) {
+fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, viewModel: HomeViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -77,6 +77,7 @@ fun HomeScreen(onNewScan: () -> Unit, viewModel: HomeViewModel = viewModel()) {
     HomeContent(
         uiState = uiState,
         onNewScan = onNewScan,
+        onOpen = onOpenScan,
         onShare = viewModel::share,
         onDelete = viewModel::delete,
         loadThumbnail = viewModel::thumbnail,
@@ -87,6 +88,7 @@ fun HomeScreen(onNewScan: () -> Unit, viewModel: HomeViewModel = viewModel()) {
 private fun HomeContent(
     uiState: HomeUiState,
     onNewScan: () -> Unit,
+    onOpen: (String) -> Unit,
     onShare: (ScanSummary) -> Unit,
     onDelete: (ScanSummary) -> Unit,
     loadThumbnail: suspend (ScanSummary) -> Bitmap?,
@@ -118,6 +120,7 @@ private fun HomeContent(
                     ScanCard(
                         scan = scan,
                         isSharing = uiState.sharingScanId == scan.id,
+                        onOpen = { onOpen(scan.id) },
                         onShare = { onShare(scan) },
                         onDelete = { pendingDelete = scan },
                         loadThumbnail = loadThumbnail,
@@ -149,12 +152,13 @@ private fun HomeContent(
 private fun ScanCard(
     scan: ScanSummary,
     isSharing: Boolean,
+    onOpen: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
     loadThumbnail: suspend (ScanSummary) -> Bitmap?,
 ) {
     val thumbnail by produceState<Bitmap?>(null, scan.id) { value = loadThumbnail(scan) }
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
@@ -175,6 +179,7 @@ private fun ScanCard(
                 Text(scan.id.removePrefix("scan_"), style = MaterialTheme.typography.titleSmall)
                 Text(stringResource(R.string.home_photos, scan.photoCount), style = MaterialTheme.typography.bodySmall)
                 Row {
+                    TextButton(onClick = onOpen) { Text(stringResource(R.string.home_open)) }
                     TextButton(onClick = onShare, enabled = !isSharing) {
                         Text(stringResource(if (isSharing) R.string.home_preparing else R.string.home_share))
                     }

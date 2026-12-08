@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_open">Ouvrir</string>
+
+    <string name="scan_back">← Retour</string>
+    <string name="scan_loading">Chargement…</string>
+    <string name="scan_cutout_explain">Étape 2 : l\'appli va enlever le fond et la table sur chaque photo, puis te montrer l\'objet en 360° (tu le fais tourner avec le doigt). Compte environ une minute.</string>
+    <string name="scan_cutout_button">Détourer l\'objet</string>
+    <string name="scan_downloading_model">Téléchargement de l\'outil de détourage (une seule fois)…</string>
+    <string name="scan_processing">Détourage des photos : %1$d / %2$d</string>
+    <string name="scan_error_model">L\'outil de détourage n\'a pas pu être téléchargé. Vérifie la connexion internet et réessaie.</string>
+    <string name="scan_error_nothing">Aucun objet trouvé dans les photos. Vérifie que la boîte entourait bien l\'objet.</string>
+    <string name="scan_error_unknown">Le détourage a échoué.</string>
+    <string name="scan_retry">Réessayer</string>
+    <string name="scan_spin_description">Objet détouré</string>
+    <string name="scan_spin_hint">Glisse le doigt pour tourner autour de l\'objet (%1$d vues).</string>
+    <string name="scan_share_set">Partager %1$d photos autour de l\'objet</string>
+    <string name="scan_share_one">Partager cette vue</string>
+    <string name="scan_redo">Refaire le détourage</string>
+    <string name="scan_share_chooser">Envoyer les photos</string>
+</resources>
