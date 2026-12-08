@@ -10,7 +10,7 @@ data class SpinFrame(val view: StudioView, val bitmap: ImageBitmap)
 sealed interface StudioState {
     data object Loading : StudioState
     data object NotProcessed : StudioState
-    data object DownloadingModel : StudioState
+    data class DownloadingModel(val percent: Int?) : StudioState
     data class Processing(val done: Int, val total: Int) : StudioState
     data class Ready(val frames: List<SpinFrame>) : StudioState
     data class Failed(val error: StudioError) : StudioState
@@ -18,8 +18,27 @@ sealed interface StudioState {
 
 enum class StudioError { ModelUnavailable, NothingFound, Unknown }
 
+sealed interface ModelState {
+    data object None : ModelState
+    data class Training(
+        val iteration: Int,
+        val total: Int,
+        val elapsedMs: Long,
+        val preview: ImageBitmap?,
+    ) : ModelState {
+        val remainingMs: Long? get() = if (iteration < total / 20) null else elapsedMs * (total - iteration) / iteration
+    }
+    data object Ready : ModelState
+    data object Failed : ModelState
+}
+
+enum class ScanTab { Photos, Model3D }
+
 data class ScanUiState(
     val scanId: String,
     val studio: StudioState = StudioState.Loading,
+    val model: ModelState = ModelState.None,
+    val tab: ScanTab = ScanTab.Photos,
+    val modelFrame: ImageBitmap? = null,
     val isSharing: Boolean = false,
 )

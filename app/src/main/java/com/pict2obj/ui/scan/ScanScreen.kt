@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -29,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -40,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -70,28 +74,17 @@ fun ScanScreen(
             viewModel.effects.collect { effect ->
                 when (effect) {
                     is ScanEffect.ShareImages -> shareImages(context, effect.files)
+                    is ScanEffect.ShareModel -> shareModel(context, effect.ply, effect.image)
                 }
             }
         }
     }
 
-    ScanContent(
-        uiState = uiState,
-        onBack = onBack,
-        onProcess = viewModel::process,
-        onShareOne = viewModel::shareOne,
-        onShareSet = { viewModel.shareSet(it, SHARE_SET_SIZE) },
-    )
+    ScanContent(uiState = uiState, onBack = onBack, actions = viewModel)
 }
 
 @Composable
-private fun ScanContent(
-    uiState: ScanUiState,
-    onBack: () -> Unit,
-    onProcess: () -> Unit,
-    onShareOne: (SpinFrame) -> Unit,
-    onShareSet: (SpinFrame) -> Unit,
-) {
+private fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, actions: ScanActions) {
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -109,14 +102,45 @@ private fun ScanContent(
             Spacer(Modifier.height(12.dp))
             when (val studio = uiState.studio) {
                 StudioState.Loading -> Progress(stringResource(R.string.scan_loading), null)
-                StudioState.NotProcessed -> NotProcessed(onProcess)
-                StudioState.DownloadingModel -> Progress(stringResource(R.string.scan_downloading_model), null)
+                StudioState.NotProcessed -> NotProcessed(actions::process)
+                is StudioState.DownloadingModel -> Progress(
+                    if (studio.percent == null) {
+                        stringResource(R.string.scan_downloading_model)
+                    } else {
+                        stringResource(R.string.scan_downloading_model_percent, studio.percent)
+                    },
+                    studio.percent?.let { it / 100f },
+                )
                 is StudioState.Processing -> Progress(
                     stringResource(R.string.scan_processing, studio.done, studio.total),
                     if (studio.total > 0) studio.done.toFloat() / studio.total else null,
                 )
-                is StudioState.Failed -> Failed(studio.error, onProcess)
-                is StudioState.Ready -> Spin(studio.frames, uiState.isSharing, onShareOne, onShareSet, onProcess)
+                is StudioState.Failed -> Failed(studio.error, actions::process, actions::processSimplified)
+                is StudioState.Ready -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = uiState.tab == ScanTab.Model3D,
+                            onClick = { actions.selectTab(ScanTab.Model3D) },
+                            label = { Text(stringResource(R.string.scan_tab_3d)) },
+                        )
+                        FilterChip(
+                            selected = uiState.tab == ScanTab.Photos,
+                            onClick = { actions.selectTab(ScanTab.Photos) },
+                            label = { Text(stringResource(R.string.scan_tab_photos)) },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    when (uiState.tab) {
+                        ScanTab.Photos -> Spin(
+                            studio.frames,
+                            uiState.isSharing,
+                            actions::shareOne,
+                            { actions.shareSet(it, SHARE_SET_SIZE) },
+                            actions::process,
+                        )
+                        ScanTab.Model3D -> Model(uiState, actions)
+                    }
+                }
             }
         }
     }
@@ -143,7 +167,7 @@ private fun Progress(label: String, fraction: Float?) {
 }
 
 @Composable
-private fun Failed(error: StudioError, onRetry: () -> Unit) {
+private fun Failed(error: StudioError, onRetry: () -> Unit, onSimplified: () -> Unit) {
     val message = when (error) {
         StudioError.ModelUnavailable -> R.string.scan_error_model
         StudioError.NothingFound -> R.string.scan_error_nothing
@@ -152,6 +176,17 @@ private fun Failed(error: StudioError, onRetry: () -> Unit) {
     Text(stringResource(message), color = MaterialTheme.colorScheme.error)
     Spacer(Modifier.height(16.dp))
     Button(onClick = onRetry) { Text(stringResource(R.string.scan_retry)) }
+    if (error == StudioError.ModelUnavailable) {
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onSimplified, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.scan_simplified))
+        }
+        Text(
+            stringResource(R.string.scan_simplified_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable
@@ -214,6 +249,109 @@ private fun Spin(
             Text(stringResource(R.string.scan_redo))
         }
     }
+}
+
+@Composable
+private fun Model(uiState: ScanUiState, actions: ScanActions) {
+    when (val model = uiState.model) {
+        ModelState.None -> {
+            Text(stringResource(R.string.scan_model_explain), style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = actions::createModel, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text(stringResource(R.string.scan_model_button), style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        is ModelState.Training -> {
+            val view = LocalView.current
+            DisposableEffect(Unit) {
+                view.keepScreenOn = true
+                onDispose { view.keepScreenOn = false }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White),
+            ) {
+                model.preview?.let {
+                    Image(bitmap = it, contentDescription = null, modifier = Modifier.fillMaxSize())
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            LinearProgressIndicator(progress = { model.iteration.toFloat() / model.total }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(8.dp))
+            val remaining = model.remainingMs?.let { ((it + 59_999) / 60_000).toInt() }
+            Text(
+                if (remaining == null) {
+                    stringResource(R.string.scan_model_training_start)
+                } else {
+                    stringResource(R.string.scan_model_training, model.iteration * 100 / model.total, remaining)
+                },
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                stringResource(R.string.scan_model_keep_open),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        ModelState.Ready -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White)
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, gestureZoom, _ ->
+                            if (gestureZoom != 1f) actions.zoomBy(gestureZoom)
+                            actions.orbit(pan.x, pan.y)
+                        }
+                    },
+            ) {
+                uiState.modelFrame?.let {
+                    Image(
+                        bitmap = it,
+                        contentDescription = stringResource(R.string.scan_model_description),
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                stringResource(R.string.scan_model_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = actions::shareModel,
+                enabled = !uiState.isSharing,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) { Text(stringResource(R.string.scan_model_share)) }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = actions::createModel, enabled = !uiState.isSharing, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.scan_model_redo))
+            }
+        }
+        ModelState.Failed -> {
+            Text(stringResource(R.string.scan_model_failed), color = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = actions::createModel) { Text(stringResource(R.string.scan_retry)) }
+        }
+    }
+}
+
+private fun shareModel(context: Context, ply: File, image: File) {
+    val authority = "${context.packageName}.fileprovider"
+    val uris = arrayListOf(FileProvider.getUriForFile(context, authority, image), FileProvider.getUriForFile(context, authority, ply))
+    val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = "*/*"
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(send, context.getString(R.string.scan_model_share_chooser)))
 }
 
 private fun shareImages(context: Context, files: List<File>) {
