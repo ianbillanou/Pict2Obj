@@ -69,7 +69,7 @@ class CutoutProcessor(context: Context) {
                 val pc = frame.project(boxCenter) ?: return@mapIndexed null
                 val framing = framing(frame, boxCenter, pc[0], pc[1], frame.fx * meta.box.boundingRadius / pc[2], PASS1_SIZE)
                     ?: return@mapIndexed null
-                segment(meta, frame, framing, PASS1_SIZE)?.let { (view, alpha) ->
+                segment(meta, frame, framing, PASS1_SIZE, onObject = false)?.let { (view, alpha) ->
                     view.recycle()
                     silhouette(alpha, framing, PASS1_SIZE)
                 }
@@ -146,7 +146,7 @@ class CutoutProcessor(context: Context) {
         val pc = frame.project(center) ?: return null
         val radiusPx = frame.fx * located.radius * OBJECT_MARGIN / pc[2]
         val matrix = framing(frame, center, silhouette.cx, silhouette.cy, radiusPx, SIZE) ?: return null
-        val (view, alpha) = segment(meta, frame, matrix, SIZE) ?: return null
+        val (view, alpha) = segment(meta, frame, matrix, SIZE, onObject = true) ?: return null
         if (alpha.count { it > 0.5f } < SIZE * SIZE / 400) {
             view.recycle()
             return null
@@ -206,7 +206,18 @@ class CutoutProcessor(context: Context) {
     }
 
     /** Returns the framed photo and the object's alpha (0..1), restricted to the capture box. */
-    private suspend fun segment(meta: ScanMetadata, frame: ScanFrame, matrix: Matrix, size: Int): Pair<Bitmap, FloatArray>? {
+    /**
+     * Returns the framed photo and the object's alpha (0..1). Pass 1 ([onObject] false) keeps what
+     * lies in the capture box; pass 2 keeps what lies in the framing circle around the located
+     * object, which drops furniture touching the object and survives pose drift.
+     */
+    private suspend fun segment(
+        meta: ScanMetadata,
+        frame: ScanFrame,
+        matrix: Matrix,
+        size: Int,
+        onObject: Boolean,
+    ): Pair<Bitmap, FloatArray>? {
         val corners = meta.box.corners(meta.boxBase).map { frame.project(it) ?: return null }
         val photo = BitmapFactory.decodeFile(frame.image.path) ?: return null
         val view = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -215,7 +226,7 @@ class CutoutProcessor(context: Context) {
             drawBitmap(photo, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
         }
         photo.recycle()
-        val hull = boxHull(corners, matrix, size)
+        val hull = if (onObject) framingDisc(size) else boxHull(corners, matrix, size)
         val alpha = if (useColorSegmenter) {
             val pixels = IntArray(size * size)
             view.getPixels(pixels, 0, size, 0, 0, size, size)
@@ -227,9 +238,10 @@ class CutoutProcessor(context: Context) {
                 return null
             }
             confidence.rewind()
+            // The model's soft edge drags a ring of background in; a steeper ramp trims it.
             FloatArray(size * size) { i ->
                 val c = confidence.get()
-                if (hull[i]) c else 0f
+                if (hull[i]) ((c - EDGE_LOW) / (EDGE_HIGH - EDGE_LOW)).coerceIn(0f, 1f) else 0f
             }
         }
         keepMainParts(alpha, size)
@@ -254,6 +266,16 @@ class CutoutProcessor(context: Context) {
         inverse.mapPoints(point)
         val viewRadius = sqrt(count / Math.PI).toFloat()
         return Silhouette(point[0], point[1], inverse.mapRadius(viewRadius))
+    }
+
+    private fun framingDisc(size: Int): BooleanArray {
+        val r = FILL * size / 2f
+        val c = size / 2f
+        return BooleanArray(size * size) { i ->
+            val dx = i % size + 0.5f - c
+            val dy = i / size + 0.5f - c
+            dx * dx + dy * dy <= r * r
+        }
     }
 
     /** Pixels inside the projected capture box, slightly enlarged to tolerate pose error. */
@@ -327,6 +349,8 @@ class CutoutProcessor(context: Context) {
         private const val PASS1_SIZE = 512
         private const val FILL = 0.92f
         private const val OBJECT_MARGIN = 1.25f
+        private const val EDGE_LOW = 0.35f
+        private const val EDGE_HIGH = 0.75f
         private const val HULL_MARGIN = 0.03f
         private const val MIN_PART_RATIO = 0.15f
         private const val MODEL_STALL_MS = 120_000L
