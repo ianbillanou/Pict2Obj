@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pict2Obj</string>
+
+    <!-- Home -->
+    <string name="home_subtitle">Étape 1 : capture guidée d\'objets</string>
+    <string name="home_new_scan">Nouveau scan</string>
+    <string name="home_empty">Aucun scan pour l\'instant. Pose un objet sur une table bien éclairée et lance un nouveau scan.</string>
+    <string name="home_photos">%1$d photos</string>
+    <string name="home_share">Partager</string>
+    <string name="home_delete">Supprimer</string>
+    <string name="home_delete_title">Supprimer ce scan ?</string>
+    <string name="home_delete_text">Les photos de ce scan seront effacées du téléphone.</string>
+    <string name="home_cancel">Annuler</string>
+    <string name="home_preparing">Préparation…</string>
+    <string name="home_share_chooser">Envoyer le scan</string>
+
+    <!-- Capture -->
+    <string name="capture_close">Fermer</string>
+    <string name="capture_permission">L\'appli a besoin de la caméra pour scanner l\'objet.</string>
+    <string name="capture_permission_button">Autoriser la caméra</string>
+    <string name="capture_box_width">Largeur : %1$d cm</string>
+    <string name="capture_box_depth">Profondeur : %1$d cm</string>
+    <string name="capture_box_height">Hauteur : %1$d cm</string>
+    <string name="capture_box_rotation">Rotation : %1$d°</string>
+    <string name="capture_confirm_box">Valider la boîte et commencer</string>
+    <string name="capture_progress">%1$d photos · zones couvertes %2$d / %3$d</string>
+    <string name="capture_manual">Photo</string>
+    <string name="capture_finish">Terminer</string>
+    <string name="capture_finished_title">Scan terminé</string>
+    <string name="capture_finished_text">%1$d photos enregistrées avec leur position.</string>
+    <string name="capture_back_home">Retour à l\'accueil</string>
+    <string name="capture_finish_hint">Encore quelques zones blanches : tu peux continuer ou terminer.</string>
+
+    <!-- Guidance -->
+    <string name="guidance_starting">Démarrage de la caméra…</string>
+    <string name="guidance_find_surface">Bouge doucement le téléphone pour détecter la table.</string>
+    <string name="guidance_tap_box">Touche l\'écran à l\'endroit où se trouve l\'objet.</string>
+    <string name="guidance_adjust_box">Ajuste la boîte pour qu\'elle entoure tout l\'objet, puis valide. Touche ailleurs pour la déplacer.</string>
+    <string name="guidance_tracking_lost">Suivi perdu : reviens vers l\'objet lentement.</string>
+    <string name="guidance_too_dark">Trop sombre : allume la lumière.</string>
+    <string name="guidance_moving_fast">Trop rapide : bouge plus lentement.</string>
+    <string name="guidance_no_detail">Pas assez de détails : vise une zone plus texturée.</string>
+    <string name="guidance_raise">Monte un peu le téléphone, au-dessus de la table.</string>
+    <string name="guidance_aim">Vise le centre de l\'objet.</string>
+    <string name="guidance_closer">Rapproche-toi de l\'objet.</string>
+    <string name="guidance_back">Recule un peu.</string>
+    <string name="guidance_slow">Ralentis…</string>
+    <string name="guidance_empty_spot">Tourne autour de l\'objet vers un point blanc (en haut et en bas aussi).</string>
+    <string name="guidance_hold">Ne bouge plus…</string>
+    <string name="guidance_finished">Scan terminé.</string>
+
+    <string name="issue_blurry">Photo floue refusée : bouge plus lentement.</string>
+    <string name="issue_dark">Photo trop sombre refusée.</string>
+    <string name="issue_bright">Photo trop claire ou reflets refusée.</string>
+
+    <!-- Errors -->
+    <string name="error_not_supported">Ce téléphone n\'est pas compatible avec ARCore.</string>
+    <string name="error_declined">Les « Services Google Play pour la RA » sont nécessaires. Installe-les depuis le Play Store.</string>
+    <string name="error_camera">La caméra est utilisée par une autre appli. Ferme-la et réessaie.</string>
+    <string name="error_unknown">Impossible de démarrer la réalité augmentée.</string>
+</resources>
