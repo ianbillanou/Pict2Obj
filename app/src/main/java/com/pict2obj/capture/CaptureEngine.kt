@@ -1,0 +1,515 @@
+package com.pict2obj.capture
+
+import android.app.Activity
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.util.Log
+import android.view.Surface
+import com.google.ar.core.Anchor
+import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Camera
+import com.google.ar.core.CameraConfig
+import com.google.ar.core.CameraConfigFilter
+import com.google.ar.core.Config
+import com.google.ar.core.Frame
+import com.google.ar.core.Plane
+import com.google.ar.core.Pose
+import com.google.ar.core.Session
+import com.google.ar.core.TrackingFailureReason
+import com.google.ar.core.TrackingState
+import com.google.ar.core.exceptions.CameraNotAvailableException
+import com.google.ar.core.exceptions.NotYetAvailableException
+import com.google.ar.core.exceptions.UnavailableDeviceNotCompatibleException
+import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
+import com.pict2obj.render.BackgroundRenderer
+import com.pict2obj.render.PrimitiveRenderer
+import com.pict2obj.render.VertexBatch
+import com.pict2obj.scans.ScanRepository
+import com.pict2obj.scans.ScanWriter
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.asin
+import kotlin.math.atan
+import kotlin.math.atan2
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+enum class CapturePhase { Placing, Capturing, Finished }
+
+enum class EngineError { DeviceNotSupported, ArCoreDeclined, CameraUnavailable, Unknown }
+
+data class CaptureEngineState(
+    val phase: CapturePhase = CapturePhase.Placing,
+    val guidance: Guidance = Guidance.StartingCamera,
+    val boxPlaced: Boolean = false,
+    val box: CaptureBox = CaptureBox(),
+    val photoCount: Int = 0,
+    val filledSectors: Int = 0,
+    val totalSectors: Int = 0,
+    val lastIssue: QualityIssue? = null,
+    val error: EngineError? = null,
+    val imageSize: String = "",
+)
+
+sealed interface CaptureEvent {
+    data object PhotoTaken : CaptureEvent
+    data class PhotoRejected(val issue: QualityIssue) : CaptureEvent
+}
+
+/**
+ * Owns the ARCore session and renders the AR view. The ARCore/GL work runs on the
+ * GLSurfaceView render thread; JPEG encoding and quality checks run on [io].
+ */
+class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Renderer {
+    private val _state = MutableStateFlow(CaptureEngineState())
+    val state: StateFlow<CaptureEngineState> = _state.asStateFlow()
+
+    private val _events = Channel<CaptureEvent>(Channel.BUFFERED)
+    val events = _events.receiveAsFlow()
+
+    private var session: Session? = null
+    private var installRequested = false
+    private var surfaceView: GLSurfaceView? = null
+
+    private val background = BackgroundRenderer()
+    private val primitives = PrimitiveRenderer()
+    private val batch = VertexBatch()
+    private var textureBoundTo: Session? = null
+    private var viewportWidth = 0
+    private var viewportHeight = 0
+    private var geometryDirty = true
+
+    private val projection = FloatArray(16)
+    private val view = FloatArray(16)
+    private val viewProjection = FloatArray(16)
+
+    private val taps = ConcurrentLinkedQueue<FloatArray>()
+    @Volatile private var phase = CapturePhase.Placing
+    @Volatile private var box = CaptureBox()
+    @Volatile private var manualShotRequested = false
+    private var anchor: Anchor? = null
+
+    private val coverage = CoverageModel()
+    private val io = Executors.newSingleThreadExecutor()
+    private var writer: ScanWriter? = null
+    private val shotInFlight = AtomicBoolean(false)
+    private var lastShotTimeNs = 0L
+    private val acceptedSharpness = mutableListOf<Double>()
+
+    private var previousPose: Pose? = null
+    private var previousTimestamp = 0L
+
+    init {
+        _state.update { it.copy(totalSectors = coverage.size) }
+    }
+
+    fun attach(view: GLSurfaceView) {
+        surfaceView = view
+    }
+
+    /** Call from Activity onResume. Returns false while ARCore is being installed. */
+    fun resume(activity: Activity) {
+        if (session == null) {
+            try {
+                if (ArCoreApk.getInstance().requestInstall(activity, !installRequested) ==
+                    ArCoreApk.InstallStatus.INSTALL_REQUESTED
+                ) {
+                    installRequested = true
+                    return
+                }
+                session = createSession(activity)
+            } catch (e: UnavailableUserDeclinedInstallationException) {
+                fail(EngineError.ArCoreDeclined, e)
+                return
+            } catch (e: UnavailableDeviceNotCompatibleException) {
+                fail(EngineError.DeviceNotSupported, e)
+                return
+            } catch (e: Exception) {
+                fail(EngineError.Unknown, e)
+                return
+            }
+        }
+        try {
+            session?.resume()
+        } catch (e: CameraNotAvailableException) {
+            fail(EngineError.CameraUnavailable, e)
+            session = null
+            return
+        }
+        surfaceView?.onResume()
+    }
+
+    fun pause() {
+        surfaceView?.onPause()
+        session?.pause()
+    }
+
+    fun close() {
+        pause()
+        io.execute { writer?.finish() }
+        io.shutdown()
+        session?.close()
+        session = null
+        surfaceView = null
+    }
+
+    private fun createSession(activity: Activity): Session {
+        val s = Session(activity)
+        val filter = CameraConfigFilter(s).setFacingDirection(CameraConfig.FacingDirection.BACK)
+        s.getSupportedCameraConfigs(filter)
+            .maxByOrNull { it.imageSize.width * it.imageSize.height }
+            ?.let { best ->
+                s.cameraConfig = best
+                _state.update { it.copy(imageSize = "${best.imageSize.width}×${best.imageSize.height}") }
+            }
+        val config = Config(s).apply {
+            focusMode = Config.FocusMode.AUTO
+            planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+            updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+            lightEstimationMode = Config.LightEstimationMode.DISABLED
+        }
+        s.configure(config)
+        return s
+    }
+
+    private fun fail(error: EngineError, e: Exception) {
+        Log.e(TAG, "AR session error", e)
+        _state.update { it.copy(error = error) }
+    }
+
+    // ---- UI commands (main thread) ----
+
+    fun onTap(x: Float, y: Float) {
+        if (phase == CapturePhase.Placing) taps.add(floatArrayOf(x, y))
+    }
+
+    fun updateBox(newBox: CaptureBox) {
+        box = newBox
+        _state.update { it.copy(box = newBox) }
+    }
+
+    fun startCapture() {
+        val base = anchor?.pose?.translation ?: return
+        writer = ScanWriter(repository.newScanDirectory(), box, base)
+        phase = CapturePhase.Capturing
+        _state.update { it.copy(phase = CapturePhase.Capturing) }
+    }
+
+    fun requestManualShot() {
+        manualShotRequested = true
+    }
+
+    fun finish() {
+        phase = CapturePhase.Finished
+        io.execute { writer?.finish() }
+        _state.update { it.copy(phase = CapturePhase.Finished, guidance = Guidance.Finished) }
+    }
+
+    // ---- GL thread ----
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        background.createOnGlThread()
+        primitives.createOnGlThread()
+        textureBoundTo = null
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        GLES20.glViewport(0, 0, width, height)
+        viewportWidth = width
+        viewportHeight = height
+        geometryDirty = true
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        val s = session ?: return
+        if (textureBoundTo !== s) {
+            s.setCameraTextureName(background.textureId)
+            textureBoundTo = s
+            geometryDirty = true
+        }
+        if (geometryDirty) {
+            s.setDisplayGeometry(Surface.ROTATION_0, viewportWidth, viewportHeight)
+            geometryDirty = false
+        }
+        val frame = try {
+            s.update()
+        } catch (e: Exception) {
+            Log.w(TAG, "session.update failed", e)
+            return
+        }
+        val camera = frame.camera
+        background.draw(frame)
+
+        if (camera.trackingState != TrackingState.TRACKING) {
+            taps.clear()
+            previousPose = null
+            setGuidance(trackingGuidance(camera.trackingFailureReason))
+            return
+        }
+
+        camera.getProjectionMatrix(projection, 0, 0.03f, 30f)
+        camera.getViewMatrix(view, 0)
+        Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
+
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+
+        when (phase) {
+            CapturePhase.Placing -> drawPlacing(s, frame)
+            CapturePhase.Capturing -> drawCapturing(frame, camera)
+            CapturePhase.Finished -> anchor?.let { drawBox(it.pose.translation, COLOR_BOX_DONE) }
+        }
+    }
+
+    private fun drawPlacing(session: Session, frame: Frame) {
+        val planes = session.getAllTrackables(Plane::class.java).filter {
+            it.trackingState == TrackingState.TRACKING && it.subsumedBy == null &&
+                it.type == Plane.Type.HORIZONTAL_UPWARD_FACING
+        }
+        planes.forEach { drawPlane(it) }
+
+        taps.poll()?.let { tap ->
+            frame.hitTest(tap[0], tap[1]).firstOrNull { hit ->
+                val trackable = hit.trackable
+                trackable is Plane && trackable.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
+                    trackable.isPoseInPolygon(hit.hitPose)
+            }?.let { hit ->
+                anchor?.detach()
+                anchor = hit.createAnchor()
+                _state.update { it.copy(boxPlaced = true) }
+            }
+        }
+
+        val placed = anchor
+        when {
+            placed != null -> {
+                drawBox(placed.pose.translation, COLOR_BOX)
+                setGuidance(Guidance.AdjustBox)
+            }
+            planes.isEmpty() -> setGuidance(Guidance.MoveToFindSurface)
+            else -> setGuidance(Guidance.TapToPlaceBox)
+        }
+    }
+
+    private fun drawCapturing(frame: Frame, camera: Camera) {
+        val base = anchor?.pose?.translation ?: return
+        val b = box
+        val center = b.center(base)
+        val pose = camera.pose
+        val camPos = pose.translation
+
+        val dx = camPos[0] - center[0]
+        val dy = camPos[1] - center[1]
+        val dz = camPos[2] - center[2]
+        val distance = sqrt(dx * dx + dy * dy + dz * dz)
+        val elevationDeg = Math.toDegrees(asin((dy / distance).toDouble())).toFloat()
+        val azimuthDeg = Math.toDegrees(atan2(dz.toDouble(), dx.toDouble())).toFloat()
+        val sector = coverage.sectorIndexFor(elevationDeg, azimuthDeg)
+
+        drawBox(base, COLOR_BOX_CAPTURE)
+        drawCoverage(center, b.boundingRadius, sector)
+
+        // Camera looks down its -Z axis.
+        val z = pose.zAxis
+        val toCenter = floatArrayOf(-dx / distance, -dy / distance, -dz / distance)
+        val aimDeg = Math.toDegrees(
+            acos((-(z[0] * toCenter[0] + z[1] * toCenter[1] + z[2] * toCenter[2])).coerceIn(-1f, 1f).toDouble()),
+        )
+
+        val intrinsics = camera.imageIntrinsics
+        val dims = intrinsics.imageDimensions
+        val focal = intrinsics.focalLength
+        val halfFovDeg = Math.toDegrees(atan((min(dims[0], dims[1]) / 2f / max(focal[0], focal[1])).toDouble()))
+        val objectHalfAngleDeg = Math.toDegrees(atan((b.boundingRadius / distance).toDouble()))
+
+        val (linearSpeed, angularSpeed) = motion(pose, frame.timestamp)
+
+        val guidance = when {
+            elevationDeg < 5f -> Guidance.RaisePhone
+            aimDeg > 0.5 * halfFovDeg -> Guidance.AimAtObject
+            objectHalfAngleDeg > 0.95 * halfFovDeg -> Guidance.MoveBack
+            objectHalfAngleDeg < 0.3 * halfFovDeg -> Guidance.MoveCloser
+            linearSpeed > 0.35f || angularSpeed > 0.8f -> Guidance.SlowDown
+            sector == null || coverage.isFilled(sector) -> Guidance.MoveToEmptySpot
+            else -> Guidance.HoldStill
+        }
+        setGuidance(guidance)
+
+        val cooledDown = frame.timestamp - lastShotTimeNs > MIN_SHOT_INTERVAL_NS
+        val manual = manualShotRequested
+        if ((guidance == Guidance.HoldStill || manual) && cooledDown && !shotInFlight.get()) {
+            manualShotRequested = false
+            takeShot(frame, camera, sector?.takeUnless { coverage.isFilled(it) })
+        }
+    }
+
+    private fun motion(pose: Pose, timestamp: Long): Pair<Float, Float> {
+        val previous = previousPose
+        val dt = (timestamp - previousTimestamp) / 1e9f
+        previousPose = pose
+        previousTimestamp = timestamp
+        if (previous == null || dt <= 0f) return 0f to 0f
+        val a = pose.translation
+        val b = previous.translation
+        val linear = sqrt((a[0] - b[0]).sq() + (a[1] - b[1]).sq() + (a[2] - b[2]).sq()) / dt
+        val dot = abs(pose.qx() * previous.qx() + pose.qy() * previous.qy() + pose.qz() * previous.qz() + pose.qw() * previous.qw())
+        val angular = 2f * acos(dot.coerceAtMost(1f)) / dt
+        return linear to angular
+    }
+
+    private fun takeShot(frame: Frame, camera: Camera, sector: Int?) {
+        val image = try {
+            frame.acquireCameraImage()
+        } catch (e: NotYetAvailableException) {
+            return
+        } catch (e: Exception) {
+            Log.w(TAG, "acquireCameraImage failed", e)
+            return
+        }
+        val width = image.width
+        val height = image.height
+        val nv21 = try {
+            ImageQuality.toNv21(image)
+        } finally {
+            image.close()
+        }
+        val cameraToWorld = FloatArray(16).also { camera.pose.toMatrix(it, 0) }
+        val intr = camera.imageIntrinsics
+        val focal = intr.focalLength
+        val principal = intr.principalPoint
+        val intrinsics = ScanWriter.Intrinsics(focal[0], focal[1], principal[0], principal[1])
+        val timestamp = frame.timestamp
+        val target = writer ?: return
+
+        shotInFlight.set(true)
+        lastShotTimeNs = timestamp
+        io.execute {
+            try {
+                val report = ImageQuality.analyze(nv21, width, height)
+                val issue = qualityIssue(report)
+                if (issue != null) {
+                    _state.update { it.copy(lastIssue = issue) }
+                    _events.trySend(CaptureEvent.PhotoRejected(issue))
+                } else {
+                    target.addFrame(nv21, width, height, cameraToWorld, intrinsics, report.sharpness, sector, timestamp)
+                    acceptedSharpness += report.sharpness
+                    sector?.let { coverage.markFilled(it) }
+                    _state.update {
+                        it.copy(photoCount = target.frameCount, filledSectors = coverage.filledCount(), lastIssue = null)
+                    }
+                    _events.trySend(CaptureEvent.PhotoTaken)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Saving photo failed", e)
+            } finally {
+                shotInFlight.set(false)
+            }
+        }
+    }
+
+    /** Runs on [io]. Sharpness threshold adapts to this scene: it is relative to accepted photos. */
+    private fun qualityIssue(report: QualityReport): QualityIssue? {
+        val median = acceptedSharpness.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
+        return when {
+            report.meanLuma < 40 -> QualityIssue.TooDark
+            report.meanLuma > 220 || report.clippedFraction > 0.25 -> QualityIssue.TooBright
+            report.sharpness < max(MIN_SHARPNESS, 0.45 * median) -> QualityIssue.Blurry
+            else -> null
+        }
+    }
+
+    private fun drawPlane(plane: Plane) {
+        val model = FloatArray(16).also { plane.centerPose.toMatrix(it, 0) }
+        val polygon = plane.polygon
+        val count = polygon.limit() / 2
+        if (count < 3) return
+        batch.clear()
+        val local = FloatArray(4)
+        val world = FloatArray(4)
+        fun addLocal(x: Float, z: Float) {
+            local[0] = x; local[1] = 0f; local[2] = z; local[3] = 1f
+            Matrix.multiplyMV(world, 0, model, 0, local, 0)
+            batch.add(world[0], world[1], world[2], COLOR_PLANE)
+        }
+        addLocal(0f, 0f)
+        for (i in 0..count) {
+            val j = i % count
+            addLocal(polygon.get(j * 2), polygon.get(j * 2 + 1))
+        }
+        primitives.draw(GLES20.GL_TRIANGLE_FAN, batch.toArray(), viewProjection)
+    }
+
+    private fun drawBox(base: FloatArray, color: FloatArray) {
+        val corners = box.corners(base)
+        batch.clear()
+        CaptureBox.EDGES.forEach { (a, b) ->
+            batch.add(corners[a], color)
+            batch.add(corners[b], color)
+        }
+        primitives.draw(GLES20.GL_LINES, batch.toArray(), viewProjection, lineWidth = 6f)
+    }
+
+    private fun drawCoverage(center: FloatArray, objectRadius: Float, current: Int?) {
+        val radius = max(objectRadius * 1.8f, 0.25f)
+        val filled = coverage.snapshot()
+        batch.clear()
+        coverage.sectors.forEachIndexed { i, sector ->
+            if (i == current) return@forEachIndexed
+            val d = sector.direction()
+            batch.add(center[0] + d[0] * radius, center[1] + d[1] * radius, center[2] + d[2] * radius,
+                if (filled[i]) COLOR_FILLED else COLOR_EMPTY)
+        }
+        primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = 26f)
+        if (current != null) {
+            val d = coverage.sectors[current].direction()
+            batch.clear()
+            batch.add(center[0] + d[0] * radius, center[1] + d[1] * radius, center[2] + d[2] * radius,
+                if (filled[current]) COLOR_FILLED else COLOR_CURRENT)
+            primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = 48f)
+        }
+    }
+
+    private fun setGuidance(guidance: Guidance) {
+        if (_state.value.guidance != guidance) _state.update { it.copy(guidance = guidance) }
+    }
+
+    private fun trackingGuidance(reason: TrackingFailureReason): Guidance = when (reason) {
+        TrackingFailureReason.INSUFFICIENT_LIGHT -> Guidance.TooDark
+        TrackingFailureReason.EXCESSIVE_MOTION -> Guidance.MovingTooFast
+        TrackingFailureReason.INSUFFICIENT_FEATURES -> Guidance.NotEnoughDetail
+        TrackingFailureReason.NONE -> if (_state.value.guidance == Guidance.StartingCamera) Guidance.StartingCamera else Guidance.TrackingLost
+        else -> Guidance.TrackingLost
+    }
+
+    private fun Float.sq() = this * this
+
+    private companion object {
+        const val TAG = "CaptureEngine"
+        const val MIN_SHOT_INTERVAL_NS = 400_000_000L
+        const val MIN_SHARPNESS = 15.0
+
+        val COLOR_PLANE = floatArrayOf(1f, 1f, 1f, 0.25f)
+        val COLOR_BOX = floatArrayOf(0.2f, 0.8f, 1f, 1f)
+        val COLOR_BOX_CAPTURE = floatArrayOf(0.2f, 0.8f, 1f, 0.6f)
+        val COLOR_BOX_DONE = floatArrayOf(0.3f, 1f, 0.4f, 0.8f)
+        val COLOR_EMPTY = floatArrayOf(1f, 1f, 1f, 0.7f)
+        val COLOR_FILLED = floatArrayOf(0.3f, 1f, 0.4f, 0.95f)
+        val COLOR_CURRENT = floatArrayOf(1f, 0.85f, 0.1f, 1f)
+    }
+}
