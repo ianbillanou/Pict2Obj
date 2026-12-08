@@ -118,6 +118,8 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
 
     private var previousPose: Pose? = null
     private var previousTimestamp = 0L
+    private var smoothedLinearSpeed = 0f
+    private var smoothedAngularSpeed = 0f
 
     init {
         _state.update { it.copy(totalSectors = coverage.size, coverage = coverage.snapshot().toList()) }
@@ -353,10 +355,10 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
 
         val guidance = when {
             elevationDeg < 5f -> Guidance.RaisePhone
-            aimDeg > 0.5 * halfFovDeg -> Guidance.AimAtObject
-            objectHalfAngleDeg > 0.95 * halfFovDeg -> Guidance.MoveBack
-            objectHalfAngleDeg < 0.3 * halfFovDeg -> Guidance.MoveCloser
-            linearSpeed > 0.35f || angularSpeed > 0.8f -> Guidance.SlowDown
+            aimDeg > 0.75 * halfFovDeg -> Guidance.AimAtObject
+            objectHalfAngleDeg > 1.0 * halfFovDeg -> Guidance.MoveBack
+            objectHalfAngleDeg < 0.2 * halfFovDeg -> Guidance.MoveCloser
+            linearSpeed > 0.5f || angularSpeed > 1.2f -> Guidance.SlowDown
             sector == null || coverage.isFilled(sector) -> Guidance.MoveToEmptySpot
             else -> Guidance.HoldStill
         }
@@ -370,18 +372,30 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         }
     }
 
+    /**
+     * Smoothed camera speed. Raw frame-to-frame values are dominated by pose jitter
+     * (a few mm over ~33 ms already reads as 0.1–0.2 m/s), which kept blocking auto-capture.
+     */
     private fun motion(pose: Pose, timestamp: Long): Pair<Float, Float> {
         val previous = previousPose
         val dt = (timestamp - previousTimestamp) / 1e9f
+        if (previous != null && dt <= 0f) return smoothedLinearSpeed to smoothedAngularSpeed
         previousPose = pose
         previousTimestamp = timestamp
-        if (previous == null || dt <= 0f) return 0f to 0f
+        if (previous == null || dt > 0.5f) {
+            smoothedLinearSpeed = 0f
+            smoothedAngularSpeed = 0f
+            return 0f to 0f
+        }
         val a = pose.translation
         val b = previous.translation
         val linear = sqrt((a[0] - b[0]).sq() + (a[1] - b[1]).sq() + (a[2] - b[2]).sq()) / dt
         val dot = abs(pose.qx() * previous.qx() + pose.qy() * previous.qy() + pose.qz() * previous.qz() + pose.qw() * previous.qw())
         val angular = 2f * acos(dot.coerceAtMost(1f)) / dt
-        return linear to angular
+        val alpha = (dt / (SPEED_SMOOTHING_S + dt)).coerceIn(0f, 1f)
+        smoothedLinearSpeed += alpha * (linear - smoothedLinearSpeed)
+        smoothedAngularSpeed += alpha * (angular - smoothedAngularSpeed)
+        return smoothedLinearSpeed to smoothedAngularSpeed
     }
 
     private fun takeShot(frame: Frame, camera: Camera, sector: Int?) {
@@ -445,7 +459,7 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         return when {
             report.meanLuma < 40 -> QualityIssue.TooDark
             report.meanLuma > 220 || report.clippedFraction > 0.25 -> QualityIssue.TooBright
-            report.sharpness < max(MIN_SHARPNESS, 0.45 * median) -> QualityIssue.Blurry
+            report.sharpness < max(MIN_SHARPNESS, 0.35 * median) -> QualityIssue.Blurry
             else -> null
         }
     }
@@ -556,8 +570,9 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
 
     private companion object {
         const val TAG = "CaptureEngine"
-        const val MIN_SHOT_INTERVAL_NS = 400_000_000L
-        const val MIN_SHARPNESS = 15.0
+        const val MIN_SHOT_INTERVAL_NS = 300_000_000L
+        const val SPEED_SMOOTHING_S = 0.2f
+        const val MIN_SHARPNESS = 10.0
 
         val COLOR_PLANE = floatArrayOf(1f, 1f, 1f, 0.25f)
         val COLOR_BOX = floatArrayOf(0.2f, 0.8f, 1f, 1f)
