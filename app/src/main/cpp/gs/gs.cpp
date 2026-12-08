@@ -1,4 +1,5 @@
 #include "gs.h"
+#include "mesh.h"
 
 #include <algorithm>
 #include <atomic>
@@ -496,6 +497,10 @@ int Trainer::initFromMasks(int res) {
     offM1_.assign(2 * views_.size(), 0.0f);
     offM2_.assign(2 * views_.size(), 0.0f);
     offSteps_.assign(views_.size(), 0);
+    exposure_.assign(6 * views_.size(), 0.0f);
+    for (size_t v = 0; v < views_.size(); ++v) exposure_[6 * v] = exposure_[6 * v + 1] = exposure_[6 * v + 2] = 1.0f;
+    expM1_.assign(6 * views_.size(), 0.0f);
+    expM2_.assign(6 * views_.size(), 0.0f);
     parallelFor(static_cast<int>(views_.size()), cfg_.threads, 1, [&](int vi, int) {
         const View& v = views_[vi];
         const int w = v.cam.width, h = v.cam.height;
@@ -598,6 +603,49 @@ int Trainer::initFromMasks(int res) {
     return static_cast<int>(g_.size());
 }
 
+int Trainer::initFromSurface(Vec3 objectCenter, float objectRadius, float floorY) {
+    initFromMasks(64);  // also prepares the dilated masks used for pruning
+    MeshParams params;
+    params.center = objectCenter;
+    params.radius = objectRadius;
+    params.floorY = floorY;
+    params.resolution = 96;
+    Mesh mesh = buildMesh(views_, params, cfg_.threads);
+    if (mesh.position.size() < 100) return static_cast<int>(g_.size());
+    // Typical spacing between vertices sets the splat size.
+    double edge = 0;
+    for (size_t t = 0; t + 2 < mesh.index.size(); t += 3) {
+        Vec3 a = mesh.position[mesh.index[t]], b = mesh.position[mesh.index[t + 1]];
+        edge += std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+    }
+    edge /= std::max<size_t>(1, mesh.index.size() / 3);
+    maxLogScale_ = std::log(static_cast<float>(edge) * 2.5f);
+    cfg_.densifyGradThreshold *= 2;  // already dense: only add where clearly needed
+    const size_t n = mesh.position.size();
+    g_.resize(n);
+    auto lg = [](float v) { return logit(std::min(0.98f, std::max(0.02f, v))); };
+    for (size_t k = 0; k < n; ++k) {
+        g_.mean[k] = mesh.position[k];
+        float ls = std::log(static_cast<float>(edge) * 0.8f);
+        g_.logScale[k] = Vec3{ls, ls, ls + std::log(0.25f)};  // flat along the normal (local z)
+        // Quaternion turning +z onto the normal.
+        Vec3 nrm = mesh.normal[k];
+        float w = 1 + nrm.z;
+        float q[4];
+        if (w < 1e-4f) {
+            q[0] = 0; q[1] = 1; q[2] = 0; q[3] = 0;
+        } else {
+            q[0] = w; q[1] = -nrm.y; q[2] = nrm.x; q[3] = 0;
+        }
+        for (int j = 0; j < 4; ++j) g_.rot[4 * k + j] = q[j];
+        g_.opacityRaw[k] = logit(0.7f);
+        g_.colorRaw[k] = Vec3{lg(mesh.color[k * 4] / 255.0f), lg(mesh.color[k * 4 + 1] / 255.0f), lg(mesh.color[k * 4 + 2] / 255.0f)};
+        for (int j = 0; j < 9; ++j) g_.sh1[9 * k + j] = 0;
+    }
+    resetAdam();
+    return static_cast<int>(n);
+}
+
 void Trainer::resetAdam() {
     m1_ = Gaussians();
     m2_ = Gaussians();
@@ -618,7 +666,7 @@ void Trainer::resetAdam() {
 }
 
 float Trainer::lossAndGrad(const Camera& cam, const View& view, Gaussians& grad, std::vector<float>* grad2DNorm,
-                           float* dOffset) {
+                           float* dOffset, const float* exposure, float* dExposure) {
     Frame f;
     RenderOutput out;
     rasterizeForward(g_, cam, WHITE, cfg_.threads, f, out);
@@ -627,14 +675,27 @@ float Trainer::lossAndGrad(const Camera& cam, const View& view, Gaussians& grad,
     double loss = 0;
     const float normRgb = 1.0f / (pixels * 3);
     const float normA = cfg_.alphaLossWeight / pixels;
-    for (int i = 0; i < pixels * 3; ++i) {
-        float diff = out.rgb[i] - view.rgb[i] * (1.0f / 255);
-        loss += std::fabs(diff);
-        dRgb[i] = (diff > 0 ? 1.0f : diff < 0 ? -1.0f : 0.0f) * normRgb;
-    }
     for (int i = 0; i < pixels; ++i) {
         float diff = out.alpha[i] - view.alpha[i] * (1.0f / 255);
         dAlpha[i] = (diff > 0 ? 1.0f : diff < 0 ? -1.0f : 0.0f) * normA;
+    }
+    if (dExposure) std::fill(dExposure, dExposure + 6, 0.0f);
+    for (int i = 0; i < pixels * 3; ++i) {
+        const int ch = i % 3;
+        const float T = 1 - out.alpha[i / 3];
+        // shown = g·(C) + b·(1−T) + T, with C = rendered − T the object's premultiplied colour.
+        float g = exposure ? exposure[ch] : 1.0f, b = exposure ? exposure[3 + ch] : 0.0f;
+        float shown = g * (out.rgb[i] - T) + b * (1 - T) + T;
+        float diff = shown - view.rgb[i] * (1.0f / 255);
+        loss += std::fabs(diff);
+        float d = (diff > 0 ? 1.0f : diff < 0 ? -1.0f : 0.0f) * normRgb;
+        dRgb[i] = g * d;
+        // shown depends on T through (1 − g − b); alpha = 1 − T.
+        dAlpha[i / 3] -= (1 - g - b) * d;
+        if (dExposure) {
+            dExposure[ch] += d * (out.rgb[i] - T);
+            dExposure[3 + ch] += d * (1 - T);
+        }
     }
     std::vector<std::vector<Grad2D>> perWorker;
     rasterizeBackward(f, WHITE, dRgb, dAlpha, cfg_.threads, perWorker);
@@ -686,8 +747,20 @@ float Trainer::step() {
     std::fill(grad.colorRaw.begin(), grad.colorRaw.end(), Vec3{0, 0, 0});
     std::fill(grad.sh1.begin(), grad.sh1.end(), 0.0f);
     std::vector<float> norm2D;
-    float dOff[2];
-    float loss = lossAndGrad(cam, view, grad, &norm2D, &dOff[0]);
+    float dOff[2], dExp[6];
+    float loss = lossAndGrad(cam, view, grad, &norm2D, &dOff[0], &exposure_[6 * vi], dExp);
+    {
+        const float lr = iter_ > cfg_.iterations / 10 ? 2e-3f : 0.0f;
+        int t = offSteps_[vi] + 1;
+        for (int k = 0; k < 6; ++k) {
+            float& m = expM1_[6 * vi + k];
+            float& v = expM2_[6 * vi + k];
+            m = 0.9f * m + 0.1f * dExp[k];
+            v = 0.999f * v + 0.001f * dExp[k] * dExp[k];
+            float mh = m / (1 - std::pow(0.9f, t)), vh = v / (1 - std::pow(0.999f, t));
+            exposure_[6 * vi + k] -= lr * mh / (std::sqrt(vh) + 1e-12f);
+        }
+    }
     {
         // Adam on the view shift; starts after the coarse shape has formed.
         const float lr = iter_ > cfg_.iterations / 10 ? 0.05f * cam.width / 256.0f : 0.0f;
@@ -736,6 +809,9 @@ void Trainer::adamStep(const Gaussians& grad) {
         upd(g_.logScale[i].x, grad.logScale[i].x, m1_.logScale[i].x, m2_.logScale[i].x, lrScale);
         upd(g_.logScale[i].y, grad.logScale[i].y, m1_.logScale[i].y, m2_.logScale[i].y, lrScale);
         upd(g_.logScale[i].z, grad.logScale[i].z, m1_.logScale[i].z, m2_.logScale[i].z, lrScale);
+        g_.logScale[i].x = std::min(g_.logScale[i].x, maxLogScale_);
+        g_.logScale[i].y = std::min(g_.logScale[i].y, maxLogScale_);
+        g_.logScale[i].z = std::min(g_.logScale[i].z, maxLogScale_);
         for (int k = 0; k < 4; ++k) upd(g_.rot[4 * i + k], grad.rot[4 * i + k], m1_.rot[4 * i + k], m2_.rot[4 * i + k], lrRot);
         upd(g_.opacityRaw[i], grad.opacityRaw[i], m1_.opacityRaw[i], m2_.opacityRaw[i], lrOpacity);
         upd(g_.colorRaw[i].x, grad.colorRaw[i].x, m1_.colorRaw[i].x, m2_.colorRaw[i].x, lrColor);

@@ -340,7 +340,15 @@ int trainDataset(const std::string& dir, int iterations) {
     for (size_t i = 0; i < views.size(); ++i)
         if (i % 8 != 3) trainer.addView(views[i]);
     auto t0 = std::chrono::steady_clock::now();
-    int init = trainer.initFromMasks(64);
+    int init;
+    FILE* objFile = std::fopen((dir + "/object.txt").c_str(), "r");
+    float obj[5];
+    if (objFile && std::getenv("GS_SURFACE_INIT") && std::fscanf(objFile, "%f %f %f %f %f", &obj[0], &obj[1], &obj[2], &obj[3], &obj[4]) == 5) {
+        init = trainer.initFromSurface(Vec3{obj[0], obj[1], obj[2]}, obj[3], obj[4]);
+    } else {
+        init = trainer.initFromMasks(64);
+    }
+    if (objFile) std::fclose(objFile);
     std::printf("%zu views, init %d gaussians\n", views.size(), init);
     float running = 0;
     for (int it = 1; it <= iterations; ++it) {
