@@ -131,7 +131,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                     setStudio(StudioState.Failed(StudioError.NothingFound))
                 } else {
                     showViews(views)
-                    createMesh()
+                    selectTab(ScanTab.Mesh)
                 }
             } catch (e: CancellationException) {
                 throw e
