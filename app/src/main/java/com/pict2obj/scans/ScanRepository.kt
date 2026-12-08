@@ -24,6 +24,8 @@ class ScanRepository(context: Context) {
         return File(root, name).apply { mkdirs() }
     }
 
+    fun directory(scanId: String) = File(root, scanId)
+
     suspend fun list(): List<ScanSummary> = withContext(Dispatchers.IO) {
         root.listFiles { f -> f.isDirectory }.orEmpty()
             .map { dir ->
@@ -45,6 +47,17 @@ class ScanRepository(context: Context) {
             ?: return@withContext null
         // Photos are stored in sensor (landscape) orientation; the app is used in portrait.
         Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(90f) }, true)
+    }
+
+    /** Copies files into the cache folder exposed by the FileProvider, named for the recipient. */
+    fun copyForSharing(files: List<File>, prefix: String): List<File> {
+        val shareDir = File(appContext.cacheDir, "share").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        return files.mapIndexed { i, file ->
+            file.copyTo(File(shareDir, "${prefix}_${i + 1}.${file.extension}"), overwrite = true)
+        }
     }
 
     /** Zips the scan into the cache folder exposed by the FileProvider. */

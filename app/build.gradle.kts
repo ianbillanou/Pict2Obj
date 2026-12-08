@@ -67,4 +67,6 @@ dependencies {
     implementation(libs.compose.ui.graphics)
     implementation(libs.compose.material3)
     implementation(libs.arcore)
+    implementation(libs.mlkit.subject.segmentation)
+    implementation(libs.kotlinx.coroutines.play.services)
 }
