@@ -9,6 +9,7 @@
 #include <string>
 
 #include "gs/gs.h"
+#include "gs/mesh.h"
 
 using namespace gs;
 
@@ -373,6 +374,25 @@ int trainDataset(const std::string& dir, int iterations) {
         }
     }
     trainer.pruneForExport();
+    {
+        // Orbit views like the in-app viewer, to spot floaters and distortions.
+        float c[3] = {0, 0, 0};
+        int nc = 0;
+        for (const auto& m : trainer.gaussians().mean) { c[0] += m.x; c[1] += m.y; c[2] += m.z; nc++; }
+        Vec3 center{c[0] / nc, c[1] / nc, c[2] / nc};
+        std::vector<float> strip(4 * 256 * 256 * 3);
+        for (int k = 0; k < 4; ++k) {
+            Camera cam = lookAt(k * 90.0f + 20, 30, 0.25f, center, 256, 0);
+            RenderOutput out;
+            const float white[3] = {1, 1, 1};
+            trainer.render(cam, out, white);
+            for (int y = 0; y < 256; ++y)
+                for (int x = 0; x < 256; ++x)
+                    for (int ch = 0; ch < 3; ++ch)
+                        strip[(y * 1024 + k * 256 + x) * 3 + ch] = out.rgb[(y * 256 + x) * 3 + ch];
+        }
+        savePpm(dir + "/orbit.ppm", strip, 1024, 256);
+    }
     std::printf("after export prune: %zu gaussians\n", trainer.gaussianCount());
     float sum = 0;
     int k = 0;
@@ -395,10 +415,54 @@ int trainDataset(const std::string& dir, int iterations) {
     return 0;
 }
 
+int meshDataset(const std::string& dir, int resolution) {
+    FILE* f = std::fopen((dir + "/cameras.txt").c_str(), "r");
+    FILE* o = std::fopen((dir + "/object.txt").c_str(), "r");
+    FILE* raw = std::fopen((dir + "/views.raw").c_str(), "rb");
+    if (!f || !o || !raw) return 2;
+    int res;
+    float box[7], obj[5];
+    if (std::fscanf(f, "%d", &res) != 1) return 2;
+    for (float& b : box) if (std::fscanf(f, "%f", &b) != 1) return 2;
+    for (float& b : obj) if (std::fscanf(o, "%f", &b) != 1) return 2;
+    std::vector<View> views;
+    for (;;) {
+        Camera cam{};
+        bool ok = true;
+        for (float& x : cam.R) ok &= std::fscanf(f, "%f", &x) == 1;
+        for (float& x : cam.t) ok &= std::fscanf(f, "%f", &x) == 1;
+        for (float& x : cam.A) ok &= std::fscanf(f, "%f", &x) == 1;
+        if (!ok) break;
+        cam.width = cam.height = res;
+        View v;
+        v.cam = cam;
+        std::vector<uint8_t> px(res * res * 4);
+        if (std::fread(px.data(), 1, px.size(), raw) != px.size()) break;
+        v.rgb.resize(res * res * 3);
+        v.alpha.resize(res * res);
+        for (int i = 0; i < res * res; ++i) {
+            for (int k = 0; k < 3; ++k) v.rgb[i * 3 + k] = px[i * 4 + k];
+            v.alpha[i] = px[i * 4 + 3];
+        }
+        views.push_back(v);
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    MeshParams p;
+    p.center = Vec3{obj[0], obj[1], obj[2]};
+    p.radius = obj[3];
+    p.floorY = obj[4];
+    p.resolution = resolution;
+    Mesh m = buildMesh(views, p, 0);
+    float el = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("mesh: %zu vertices, %zu triangles in %.2fs from %zu views\n", m.position.size(), m.index.size() / 3, el, views.size());
+    return writeGlb(m, p.floorY, dir + "/model.glb") ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     std::string mode = argc > 1 ? argv[1] : "gradcheck";
+    if (mode == "mesh") return meshDataset(argv[2], argc > 3 ? std::atoi(argv[3]) : 128);
     if (mode == "dataset") return trainDataset(argv[2], argc > 3 ? std::atoi(argv[3]) : 2000);
     if (mode == "gradcheck") return gradCheck(argc > 2 ? std::atoi(argv[2]) : 40, argc > 3 ? std::atof(argv[3]) : 1e-3f);
     int res = argc > 2 ? std::atoi(argv[2]) : 256;

@@ -755,9 +755,9 @@ bool Trainer::outsideHull(const Vec3& p) const {
         if (z < 0.01f) continue;
         int u = static_cast<int>(std::lround(cam.A[0] * x / z + cam.A[1] * y / z + cam.A[2] + offsets_[2 * vi]));
         int v = static_cast<int>(std::lround(cam.A[3] * x / z + cam.A[4] * y / z + cam.A[5] + offsets_[2 * vi + 1]));
-        if (u < 0 || v < 0 || u >= cam.width || v >= cam.height) continue;
         seen++;
-        if (!dilated_[vi][v * cam.width + u]) outside++;
+        // Views are framed around the whole object: out of frame means off the object.
+        if (u < 0 || v < 0 || u >= cam.width || v >= cam.height || !dilated_[vi][v * cam.width + u]) outside++;
     }
     return seen >= 3 && outside > 0.3f * seen;
 }
