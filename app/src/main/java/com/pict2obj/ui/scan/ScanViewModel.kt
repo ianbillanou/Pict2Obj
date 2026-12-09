@@ -12,6 +12,7 @@ import com.pict2obj.mesh.MeshBuilder
 import com.pict2obj.mesh.MeshFiles
 import com.pict2obj.recon.NativeSplat
 import com.pict2obj.recon.BrushTrainer
+import com.pict2obj.scans.DebugReport
 import com.pict2obj.recon.Reconstructor
 import com.pict2obj.recon.SplatQuality
 import com.pict2obj.recon.SplatCamera
@@ -86,7 +87,11 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
 
     init {
         viewModelScope.launch(Dispatchers.Default) {
-            if (BrushTrainer.available) _uiState.update { it.copy(splatQuality = SplatQuality.Normal) }
+            if (BrushTrainer.usable(getApplication())) {
+                _uiState.update { it.copy(splatQuality = SplatQuality.Normal) }
+            } else if (BrushTrainer.available) {
+                DebugReport.event(scanDir, "Splat GPU: turned off, the app stopped during an earlier GPU training")
+            }
         }
         viewModelScope.launch(Dispatchers.Default) {
             renderRequests.receiveAsFlow().conflate().collectLatest { renderViewer() }
@@ -161,13 +166,17 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
         meshJob = viewModelScope.launch {
             _uiState.update { it.copy(mesh = MeshState.Building, tab = ScanTab.Mesh) }
             try {
+                val started = System.currentTimeMillis()
+                DebugReport.event(scanDir, "3D object: start")
                 val glb = MeshBuilder().build(scanDir)
+                DebugReport.event(scanDir, "3D object: done in ${System.currentTimeMillis() - started} ms, ${glb.length() / 1024} KB")
                 _uiState.update { it.copy(mesh = MeshState.Ready(glb)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 // Throwable: a native-library problem must not close the app.
                 Log.e(TAG, "Mesh failed", e)
+                DebugReport.error(scanDir, "3D object: failed", e)
                 _uiState.update { it.copy(mesh = MeshState.Failed) }
             }
         }
@@ -221,21 +230,30 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                     p.preview?.let { lastPreview = it.asImageBitmap() }
                     _uiState.update { it.copy(model = ModelState.Training(p.iteration, p.total, p.elapsedMs, lastPreview)) }
                 }
+                val started = System.currentTimeMillis()
+                DebugReport.event(scanDir, "Splat: start, quality=${quality ?: "CPU only"}")
                 val onGpu = quality != null && try {
                     BrushTrainer(getApplication()).train(scanDir, quality, onProgress)
+                    DebugReport.event(scanDir, "Splat GPU: done in ${System.currentTimeMillis() - started} ms")
                     true
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Log.e(TAG, "GPU training failed, falling back to the CPU", e)
+                    DebugReport.error(scanDir, "Splat GPU: failed, falling back to the CPU", e)
                     false
                 }
-                if (!onGpu) Reconstructor().reconstruct(scanDir, onProgress)
+                if (!onGpu) {
+                    Reconstructor().reconstruct(scanDir, onProgress)
+                    DebugReport.event(scanDir, "Splat CPU: done in ${System.currentTimeMillis() - started} ms")
+                }
                 openViewer()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable: a native-library problem must not close the app.
                 Log.e(TAG, "Reconstruction failed", e)
+                DebugReport.error(scanDir, "Splat: failed", e)
                 _uiState.update { it.copy(model = ModelState.Failed) }
             }
         }

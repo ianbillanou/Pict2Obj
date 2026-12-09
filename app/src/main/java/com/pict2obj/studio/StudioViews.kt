@@ -61,7 +61,7 @@ data class StudioViews(
         private const val INDEX_FILE = "views.json"
         // 2: framing on the located object + pose correction.
         // 3: framing on the object's full extent (long objects), close-ups. Older results are redone.
-        private const val VERSION = 4
+        const val VERSION = 5
 
         fun directory(scanDir: File) = File(scanDir, "studio")
 

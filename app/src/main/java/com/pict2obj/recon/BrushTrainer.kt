@@ -61,6 +61,8 @@ class BrushTrainer(context: Context) {
             files.delete()
             files.directory.mkdirs()
             val options = intArrayOf(quality.steps, quality.resolution, quality.maxSplats, SH_DEGREE)
+            // Marked until the end: if the whole app dies meanwhile, the GPU path is turned off.
+            prefs(appContext).edit().putLong(KEY_ATTEMPT, versionCode(appContext)).commit()
             val result = try {
                 runInService(dataset.path, files.directory.path, files.ply.name, options) { iteration, splats ->
                     onProgress(TrainingProgress(iteration, quality.steps, splats, System.currentTimeMillis() - start, null))
@@ -69,6 +71,7 @@ class BrushTrainer(context: Context) {
                 writeCrashReport(scanDir)
                 throw e
             } finally {
+                prefs(appContext).edit().remove(KEY_ATTEMPT).commit()
                 dataset.deleteRecursively()
             }
             ensureActive()
@@ -276,8 +279,26 @@ class BrushTrainer(context: Context) {
             System.loadLibrary("gs")
         }
 
+        private const val PREFS = "gpu_splat"
+        private const val KEY_ATTEMPT = "attempt_version"
+
         /** True when the GPU trainer library is present on this phone. */
         val available: Boolean by lazy { runCatching { nativeAvailable() }.getOrDefault(false) }
+
+        /**
+         * True when the GPU trainer can be offered: present, and this app version did not die
+         * during a previous GPU training.
+         */
+        fun usable(context: Context): Boolean =
+            available && prefs(context).getLong(KEY_ATTEMPT, -1L) != versionCode(context)
+
+        private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+        @Suppress("DEPRECATION")
+        private fun versionCode(context: Context): Long {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
+        }
 
         /** Runs Brush on the calling thread (inside [BrushService]'s process). */
         fun trainNative(dataset: String, exportDir: String, exportName: String, options: IntArray, listener: ProgressListener): Int =
