@@ -43,6 +43,8 @@ data class ScanMetadata(
     val box: CaptureBox,
     val boxBase: FloatArray,
     val frames: List<ScanFrame>,
+    /** Pose of the printed marker sheet (row-major 4×4, sheet frame: x across, y up, z along), if used. */
+    val worldFromSheet: FloatArray? = null,
 ) {
     val boxCenter: FloatArray get() = box.center(boxBase)
 
@@ -60,7 +62,11 @@ data class ScanMetadata(
             )
             // With the printed marker sheet, poses come from it (no drift). Photos where the
             // sheet was not seen keep a drifting ARCore pose: leave them out of the reconstruction.
-            val sheetUsed = root.getJSONObject("pict2obj").optJSONObject("sheet")?.optBoolean("used") == true
+            val sheetJson = root.getJSONObject("pict2obj").optJSONObject("sheet")
+            val sheetUsed = sheetJson?.optBoolean("used") == true
+            val worldFromSheet = sheetJson?.optJSONArray("world_from_sheet")?.takeIf { sheetUsed }?.let { rows ->
+                FloatArray(16) { k -> rows.getJSONArray(k / 4).getDouble(k % 4).toFloat() }
+            }
             val framesJson = root.getJSONArray("frames")
             val frames = (0 until framesJson.length()).mapNotNull { i ->
                 val f = framesJson.getJSONObject(i)
@@ -80,7 +86,7 @@ data class ScanMetadata(
                     closeUp = f.optString("capture_pass") == "close",
                 )
             }.filter { it.image.exists() }
-            return ScanMetadata(box, FloatArray(3) { base.getDouble(it).toFloat() }, frames)
+            return ScanMetadata(box, FloatArray(3) { base.getDouble(it).toFloat() }, frames, worldFromSheet)
         }
     }
 }
