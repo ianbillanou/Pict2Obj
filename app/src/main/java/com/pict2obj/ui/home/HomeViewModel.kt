@@ -16,6 +16,7 @@ import java.io.File
 
 sealed interface HomeEffect {
     data class ShareZip(val file: File) : HomeEffect
+    data class OpenSheet(val file: File) : HomeEffect
 }
 
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
@@ -54,4 +55,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun thumbnail(scan: ScanSummary) = repository.thumbnail(scan)
+
+    fun openMarkerSheet() {
+        viewModelScope.launch {
+            _effects.send(HomeEffect.OpenSheet(repository.markerSheetForSharing()))
+        }
+    }
 }

@@ -62,6 +62,7 @@ data class CaptureEngineState(
     val lastIssue: QualityIssue? = null,
     val error: EngineError? = null,
     val imageSize: String = "",
+    val sheetPhotoCount: Int = 0,
     val coverage: List<Boolean> = emptyList(),
     val currentSector: Int? = null,
     /** Camera azimuth around the object, rounded to [AZIMUTH_STEP_DEG] to limit UI updates. */
@@ -107,6 +108,7 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     @Volatile private var box = CaptureBox()
     @Volatile private var manualShotRequested = false
     private var anchor: Anchor? = null
+    private var anchorPoseAtStart: Pose? = null
 
     private val coverage = CoverageModel()
     val sectors: List<CoverageModel.Sector> get() = coverage.sectors
@@ -211,7 +213,9 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     }
 
     fun startCapture() {
-        val base = anchor?.pose?.translation ?: return
+        val start = anchor?.pose ?: return
+        anchorPoseAtStart = start
+        val base = start.translation
         writer = ScanWriter(repository.newScanDirectory(), box, base)
         phase = CapturePhase.Capturing
         _state.update { it.copy(phase = CapturePhase.Capturing) }
@@ -399,6 +403,7 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     }
 
     private fun takeShot(frame: Frame, camera: Camera, sector: Int?) {
+        if (anchor?.trackingState != TrackingState.TRACKING) return
         val image = try {
             frame.acquireCameraImage()
         } catch (e: NotYetAvailableException) {
@@ -414,7 +419,16 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         } finally {
             image.close()
         }
-        val cameraToWorld = FloatArray(16).also { camera.pose.toMatrix(it, 0) }
+        val currentAnchor = anchor ?: return
+        val startPose = anchorPoseAtStart ?: return
+        // ARCore keeps correcting its world map while we walk around, which shifts the world
+        // frame under the object. Expressing each camera pose relative to the object's anchor
+        // (then back in the frame the box was defined in) removes that shift from the saved poses.
+        val anchorNow = currentAnchor.pose
+        val rawPose = camera.pose
+        val objectRelative = startPose.compose(anchorNow.inverse()).compose(rawPose)
+        val rawCameraToWorld = FloatArray(16).also { rawPose.toMatrix(it, 0) }
+        val anchorMatrix = FloatArray(16).also { anchorNow.toMatrix(it, 0) }
         val intr = camera.imageIntrinsics
         val focal = intr.focalLength
         val principal = intr.principalPoint
@@ -432,12 +446,17 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
                     _state.update { it.copy(lastIssue = issue) }
                     _events.trySend(CaptureEvent.PhotoRejected(issue))
                 } else {
-                    target.addFrame(nv21, width, height, cameraToWorld, intrinsics, report.sharpness, sector, timestamp)
+                    val sheet = MarkerSheet.locate(nv21, width, height, intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy)
+                    target.addFrame(
+                        nv21, width, height, objectRelative, sheet, rawCameraToWorld, anchorMatrix,
+                        intrinsics, report.sharpness, sector, timestamp,
+                    )
                     acceptedSharpness += report.sharpness
                     sector?.let { coverage.markFilled(it) }
                     _state.update {
                         it.copy(
                             photoCount = target.frameCount,
+                            sheetPhotoCount = target.sheetFrameCount,
                             filledSectors = coverage.filledCount(),
                             coverage = coverage.snapshot().toList(),
                             lastIssue = null,

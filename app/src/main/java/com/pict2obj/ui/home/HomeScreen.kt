@@ -69,6 +69,7 @@ fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, viewModel: H
             viewModel.effects.collect { effect ->
                 when (effect) {
                     is HomeEffect.ShareZip -> shareZip(context, effect.file)
+                    is HomeEffect.OpenSheet -> openPdf(context, effect.file)
                 }
             }
         }
@@ -77,6 +78,7 @@ fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, viewModel: H
     HomeContent(
         uiState = uiState,
         onNewScan = onNewScan,
+        onOpenSheet = viewModel::openMarkerSheet,
         onOpen = onOpenScan,
         onShare = viewModel::share,
         onDelete = viewModel::delete,
@@ -88,6 +90,7 @@ fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, viewModel: H
 private fun HomeContent(
     uiState: HomeUiState,
     onNewScan: () -> Unit,
+    onOpenSheet: () -> Unit,
     onOpen: (String) -> Unit,
     onShare: (ScanSummary) -> Unit,
     onDelete: (ScanSummary) -> Unit,
@@ -110,6 +113,9 @@ private fun HomeContent(
             Spacer(Modifier.height(20.dp))
             Button(onClick = onNewScan, modifier = Modifier.fillMaxWidth().height(56.dp)) {
                 Text(stringResource(R.string.home_new_scan), style = MaterialTheme.typography.titleMedium)
+            }
+            TextButton(onClick = onOpenSheet, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.home_marker_sheet))
             }
             Spacer(Modifier.height(20.dp))
             if (uiState.scans.isEmpty()) {
@@ -198,4 +204,13 @@ private fun shareZip(context: Context, file: File) {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(send, context.getString(R.string.home_share_chooser)))
+}
+
+private fun openPdf(context: Context, file: File) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val view = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/pdf")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(view, context.getString(R.string.home_marker_sheet)))
 }
