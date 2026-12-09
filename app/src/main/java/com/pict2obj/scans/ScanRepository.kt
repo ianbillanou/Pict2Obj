@@ -7,13 +7,21 @@ import android.graphics.Matrix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-data class ScanSummary(val id: String, val directory: File, val photoCount: Int, val createdAt: Long)
+data class ScanSummary(
+    val id: String,
+    val directory: File,
+    val photoCount: Int,
+    val createdAt: Long,
+    /** The 3D object was rebuilt by the PC app and imported back (pc/reconstruction.json). */
+    val fromPc: Boolean = false,
+)
 
 class ScanRepository(context: Context) {
     private val appContext = context.applicationContext
@@ -27,10 +35,11 @@ class ScanRepository(context: Context) {
     fun directory(scanId: String) = File(root, scanId)
 
     suspend fun list(): List<ScanSummary> = withContext(Dispatchers.IO) {
-        root.listFiles { f -> f.isDirectory }.orEmpty()
+        // Folders starting with "." are imports in progress.
+        root.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }.orEmpty()
             .map { dir ->
                 val count = File(dir, "images").listFiles { f -> f.extension == "jpg" }?.size ?: 0
-                ScanSummary(dir.name, dir, count, dir.lastModified())
+                ScanSummary(dir.name, dir, count, dir.lastModified(), File(dir, ScanImporter.PC_MARKER).isFile)
             }
             .filter { it.photoCount > 0 }
             .sortedByDescending { it.id }
@@ -76,6 +85,11 @@ class ScanRepository(context: Context) {
             }
         }
         zip
+    }
+
+    /** Imports a scan zip (from this phone or completed by the PC app). See [ScanImporter]. */
+    suspend fun importZip(input: InputStream, displayName: String?): ScanImporter.Result = withContext(Dispatchers.IO) {
+        input.use { ScanImporter(root).import(it, displayName) }
     }
 
     /** Copies the printable marker sheet out of the assets so it can be opened / printed. */

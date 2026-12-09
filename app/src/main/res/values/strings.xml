@@ -14,6 +14,14 @@
     <string name="home_cancel">Annuler</string>
     <string name="home_preparing">Préparation…</string>
     <string name="home_share_chooser">Envoyer le scan</string>
+    <string name="home_import">Importer un scan (zip, par exemple complété sur PC)</string>
+    <string name="home_importing">Import en cours…</string>
+    <string name="home_import_added">Scan %1$s importé.</string>
+    <string name="home_import_updated">Scan %1$s mis à jour.</string>
+    <string name="home_import_no_3d">Il ne contient pas encore d\'objet 3D.</string>
+    <string name="home_import_failed">Import impossible : ce fichier n\'est pas un scan Pict2Obj (zip avec transforms.json et photos).</string>
+    <string name="home_import_error">Import impossible : fichier illisible ou plus assez de place sur le téléphone.</string>
+    <string name="home_from_pc">Objet 3D reconstruit sur PC</string>
     <string name="home_high_res">Photos pleine résolution</string>
     <string name="home_high_res_hint">Plus de détails. Désactive si la caméra ne démarre pas.</string>
     <string name="home_marker_sheet">Feuille à imprimer (A4) pour des scans plus précis</string>

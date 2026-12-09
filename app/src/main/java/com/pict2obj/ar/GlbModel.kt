@@ -1,7 +1,7 @@
 package com.pict2obj.ar
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import com.pict2obj.render.TextureDecode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -132,7 +132,7 @@ class GlbModel(val parts: List<Part>) {
             val image = json.optJSONArray("images")?.optJSONObject(source) ?: return@getOrPut null
             if (!image.has("bufferView")) return@getOrPut null
             val view = views.getJSONObject(image.getInt("bufferView"))
-            BitmapFactory.decodeByteArray(bytes, binOffset + view.optInt("byteOffset", 0), view.getInt("byteLength"))
+            TextureDecode.decode(bytes, binOffset + view.optInt("byteOffset", 0), view.getInt("byteLength"))
         }
 
         private class Layout(val start: Int, val stride: Int, val count: Int, val componentType: Int, val normalized: Boolean)
