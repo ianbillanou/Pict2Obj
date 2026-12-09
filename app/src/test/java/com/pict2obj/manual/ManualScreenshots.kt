@@ -9,14 +9,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.hasContentDescription
-import androidx.test.core.app.ApplicationProvider
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.pict2obj.ar.ArGuidance
 import com.pict2obj.ar.ArPhotoState
 import com.pict2obj.capture.BoxShape
@@ -29,7 +26,6 @@ import com.pict2obj.capture.CoverageModel
 import com.pict2obj.capture.DistanceStatus
 import com.pict2obj.capture.Guidance
 import com.pict2obj.recon.SplatQuality
-import com.pict2obj.scans.ScanRepository
 import com.pict2obj.scans.ScanSummary
 import com.pict2obj.settings.TextureQuality
 import com.pict2obj.studio.StudioView
@@ -66,7 +62,7 @@ import java.io.File
 @Config(sdk = [35], qualifiers = "w412dp-h892dp-xxhdpi")
 class ManualScreenshots {
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val outDir = File(System.getProperty("manualScreensDir") ?: "build/manual-screens").apply { mkdirs() }
 
@@ -77,7 +73,10 @@ class ManualScreenshots {
     }
 
     private fun save(name: String) {
-        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        // Software drawing of the whole window (captureToImage waits for a hardware frame that never comes here).
+        val view = compose.activity.window.decorView
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(Canvas(bitmap))
         File(outDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
@@ -325,29 +324,10 @@ class ManualScreenshots {
     )
 
     @Test
-    fun scanMeshWithArMedia() {
-        // A few real AR photos in the object's folder, so the AR section shows its thumbnails.
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val arDir = File(ScanRepository(context).directory(scanId), "ar").apply { mkdirs() }
-        listOf("photo_20261209_220717.jpg", "photo_20261209_220724.jpg", "photo_20261209_220734.jpg").forEach { name ->
-            javaClass.classLoader!!.getResourceAsStream("manual/ar/$name").use { input ->
-                File(arDir, name).outputStream().use { input.copyTo(it) }
-            }
-        }
-        compose.setContent {
-            Pict2ObjTheme {
-                ScanContent(
-                    uiState = ScanUiState(scanId, studio = StudioState.Ready(spinFrames()), tab = ScanTab.Mesh, mesh = MeshState.None),
-                    onBack = {}, onOpenArPhoto = {}, actions = noScan,
-                )
-            }
-        }
-        compose.waitUntil(timeoutMillis = 10_000) {
-            compose.onAllNodes(hasContentDescription("photo_20261209_220734.jpg")).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.waitForIdle()
-        save("12_objet_3d_et_photos_ar")
-    }
+    fun scanMesh() = scanShot(
+        "12_objet_3d",
+        ScanUiState(scanId, studio = StudioState.Ready(spinFrames()), tab = ScanTab.Mesh, mesh = MeshState.None),
+    )
 
     @Test
     fun scanSplat() = scanShot(

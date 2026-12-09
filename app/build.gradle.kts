@@ -70,6 +70,10 @@ android {
             all {
                 it.systemProperty("manualScreensDir", rootProject.file("docs/manual/screens").absolutePath)
                 it.maxHeapSize = "3g"
+                it.testLogging {
+                    events("passed", "failed")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
             }
         }
     }

@@ -7,6 +7,7 @@ on:
   push:
     paths:
       - 'app/src/test/**'
+      - 'app/build.gradle.kts'
       - 'app/src/main/java/com/pict2obj/ui/**'
       - 'app/src/main/res/values/**'
       - '.github/workflows/manual-screens.yml'
