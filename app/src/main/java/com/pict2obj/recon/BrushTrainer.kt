@@ -57,8 +57,8 @@ class BrushTrainer {
 
             val target = studio.objectCenter
             val distance = SplatCamera.framingDistance(studio.objectRadius * Reconstructor.OBJECT_MARGIN)
-            val elevation = studio.views.map { it.elevationDeg }.sorted()[studio.views.size / 2]
-            files.writeInfo(target, distance, elevation, studio.views.first().azimuthDeg)
+            val elevation = studio.overviews.map { it.elevationDeg }.sorted()[studio.overviews.size / 2]
+            files.writeInfo(target, distance, elevation, studio.overviews.first().azimuthDeg)
             files
         }
 

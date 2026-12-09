@@ -19,6 +19,8 @@ data class StudioView(
     val elevationDeg: Float,
     val photoToView: FloatArray,
     val poseCorrection: FloatArray = floatArrayOf(0f, 0f),
+    /** Close-up: framed inside the photo (only real pixels), left out of the 360° spin. */
+    val closeUp: Boolean = false,
 )
 
 /** [objectCenter] (world, metres) and [objectRadius] locate the object found by the cut-out step. */
@@ -28,6 +30,9 @@ data class StudioViews(
     val objectCenter: FloatArray = floatArrayOf(0f, 0f, 0f),
     val objectRadius: Float = 0.1f,
 ) {
+
+    /** Views showing the whole object (close-ups left out), for the turntable and framing. */
+    val overviews: List<StudioView> get() = views.filterNot { it.closeUp }.ifEmpty { views }
 
     fun write(scanDir: File) {
         val array = JSONArray()
@@ -40,7 +45,8 @@ data class StudioViews(
                     .put("azimuth_deg", v.azimuthDeg.toDouble())
                     .put("elevation_deg", v.elevationDeg.toDouble())
                     .put("photo_to_view", JSONArray(v.photoToView.map { it.toDouble() }))
-                    .put("pose_correction", JSONArray(v.poseCorrection.map { it.toDouble() })),
+                    .put("pose_correction", JSONArray(v.poseCorrection.map { it.toDouble() }))
+                    .put("close_up", v.closeUp),
             )
         }
         val json = JSONObject().put("version", VERSION).put("size", size).put("views", array)
@@ -53,8 +59,9 @@ data class StudioViews(
 
     companion object {
         private const val INDEX_FILE = "views.json"
-        // 2: framing on the located object + pose correction. Older results are redone.
-        private const val VERSION = 2
+        // 2: framing on the located object + pose correction.
+        // 3: framing on the object's full extent (long objects), close-ups. Older results are redone.
+        private const val VERSION = 3
 
         fun directory(scanDir: File) = File(scanDir, "studio")
 
@@ -82,6 +89,7 @@ data class StudioViews(
                             elevationDeg = v.getDouble("elevation_deg").toFloat(),
                             photoToView = FloatArray(9) { m.getDouble(it).toFloat() },
                             poseCorrection = FloatArray(2) { corr?.optDouble(it, 0.0)?.toFloat() ?: 0f },
+                            closeUp = v.optBoolean("close_up"),
                         )
                     },
                 )

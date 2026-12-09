@@ -339,7 +339,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
         setStudio(StudioState.Loading)
         val dir = StudioViews.directory(scanDir)
         val frames = withContext(Dispatchers.IO) {
-            views.views.mapNotNull { view ->
+            views.overviews.mapNotNull { view ->
                 val options = BitmapFactory.Options().apply {
                     inSampleSize = (views.size / PREVIEW_SIZE).coerceAtLeast(1)
                     inPreferredConfig = android.graphics.Bitmap.Config.RGB_565

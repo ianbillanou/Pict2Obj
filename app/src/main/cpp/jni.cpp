@@ -134,18 +134,19 @@ JNIEXPORT void JNICALL Java_com_pict2obj_recon_NativeSplat_nativeRelease(JNIEnv*
 }
 
 // views: ARGB int arrays (alpha = mask), all size×size. cameras: 18 floats per view (R, t, A).
-// params: object centre xyz, radius, floor height.
+// params: object centre xyz, radius, floor height, then one close-up flag per view.
 JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params,
     jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jstring glbPath) {
     const int count = env->GetArrayLength(pixels);
     std::vector<float> cams(count * 18);
     env->GetFloatArrayRegion(cameras, 0, count * 18, cams.data());
-    float p[5];
-    env->GetFloatArrayRegion(params, 0, 5, p);
+    std::vector<float> p(env->GetArrayLength(params), 0.0f);
+    env->GetFloatArrayRegion(params, 0, static_cast<jsize>(p.size()), p.data());
     std::vector<gs::View> views(count);
     for (int v = 0; v < count; ++v) {
         gs::View& view = views[v];
+        view.partial = 5 + v < static_cast<int>(p.size()) && p[5 + v] > 0.5f;
         std::memcpy(view.cam.R, &cams[v * 18], 9 * sizeof(float));
         std::memcpy(view.cam.t, &cams[v * 18 + 9], 3 * sizeof(float));
         std::memcpy(view.cam.A, &cams[v * 18 + 12], 6 * sizeof(float));

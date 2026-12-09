@@ -14,6 +14,7 @@ import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
+import com.pict2obj.capture.BoxShape
 import com.pict2obj.scans.ScanFrame
 import com.pict2obj.scans.ScanMetadata
 import kotlinx.coroutines.CancellationException
@@ -24,8 +25,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 sealed interface CutoutProgress {
@@ -66,10 +70,12 @@ class CutoutProcessor(context: Context) {
             val silhouettes = meta.frames.mapIndexed { i, frame ->
                 ensureActive()
                 onProgress(CutoutProgress.Frame(i, total))
+                // Close-ups may show only part of the object: no use to locate it.
+                if (frame.closeUp) return@mapIndexed null
                 val pc = frame.project(boxCenter) ?: return@mapIndexed null
                 val framing = framing(frame, boxCenter, pc[0], pc[1], frame.fx * meta.box.boundingRadius / pc[2], PASS1_SIZE)
                     ?: return@mapIndexed null
-                segment(meta, frame, framing, PASS1_SIZE, onObject = false)?.let { (view, alpha) ->
+                segment(meta, frame, framing, PASS1_SIZE, Region.Box)?.let { (view, alpha) ->
                     view.recycle()
                     silhouette(alpha, framing, PASS1_SIZE)
                 }
@@ -80,6 +86,10 @@ class CutoutProcessor(context: Context) {
             meta.frames.forEachIndexed { i, frame ->
                 ensureActive()
                 onProgress(CutoutProgress.Frame(meta.frames.size + i, total))
+                if (frame.closeUp) {
+                    processCloseUp(meta, frame, located, outDir)?.let(views::add)
+                    return@forEachIndexed
+                }
                 val sil = silhouettes[i]
                 if (sil == null || i !in located.keptFrames) return@forEachIndexed
                 processFrame(meta, frame, sil, located, outDir)?.let(views::add)
@@ -146,7 +156,36 @@ class CutoutProcessor(context: Context) {
         val pc = frame.project(center) ?: return null
         val radiusPx = frame.fx * located.radius * OBJECT_MARGIN / pc[2]
         val matrix = framing(frame, center, silhouette.cx, silhouette.cy, radiusPx, SIZE) ?: return null
-        val (view, alpha) = segment(meta, frame, matrix, SIZE, onObject = true) ?: return null
+        val (view, alpha) = segment(meta, frame, matrix, SIZE, Region.Disc) ?: return null
+        return writeView(frame, view, alpha, matrix, center, floatArrayOf(silhouette.cx - pc[0], silhouette.cy - pc[1]), closeUp = false, outDir)
+    }
+
+    /**
+     * A close-up keeps its own framing, entirely inside the photo: the object may extend past the
+     * photo's border, so the view must not contain any pixel that the photo did not see.
+     */
+    private suspend fun processCloseUp(meta: ScanMetadata, frame: ScanFrame, located: LocatedObject, outDir: File): StudioView? {
+        val center = located.center
+        val pc = frame.project(center) ?: return null
+        val pUp = frame.project(floatArrayOf(center[0], center[1] + 0.05f, center[2])) ?: return null
+        val roll = Math.toRadians(-90.0 - Math.toDegrees(atan2((pUp[1] - pc[1]).toDouble(), (pUp[0] - pc[0]).toDouble())))
+        val fit = (abs(cos(roll)) + abs(sin(roll))).toFloat()
+        val halfSide = minOf(frame.width, frame.height) / (2f * fit)
+        val matrix = framing(frame, center, frame.width / 2f, frame.height / 2f, halfSide * FILL, SIZE) ?: return null
+        val (view, alpha) = segment(meta, frame, matrix, SIZE, Region.BoxInPhoto) ?: return null
+        return writeView(frame, view, alpha, matrix, center, floatArrayOf(0f, 0f), closeUp = true, outDir)
+    }
+
+    private fun writeView(
+        frame: ScanFrame,
+        view: Bitmap,
+        alpha: FloatArray,
+        matrix: Matrix,
+        center: FloatArray,
+        poseCorrection: FloatArray,
+        closeUp: Boolean,
+        outDir: File,
+    ): StudioView? {
         if (alpha.count { it > 0.5f } < SIZE * SIZE / 400) {
             view.recycle()
             return null
@@ -184,7 +223,8 @@ class CutoutProcessor(context: Context) {
             azimuthDeg = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat(),
             elevationDeg = Math.toDegrees(atan2(dy.toDouble(), sqrt((dx * dx + dz * dz).toDouble()))).toFloat(),
             photoToView = values,
-            poseCorrection = floatArrayOf(silhouette.cx - pc[0], silhouette.cy - pc[1]),
+            poseCorrection = poseCorrection,
+            closeUp = closeUp,
         )
     }
 
@@ -205,28 +245,33 @@ class CutoutProcessor(context: Context) {
         }
     }
 
-    /** Returns the framed photo and the object's alpha (0..1), restricted to the capture box. */
-    /**
-     * Returns the framed photo and the object's alpha (0..1). Pass 1 ([onObject] false) keeps what
-     * lies in the capture box; pass 2 keeps what lies in the framing circle around the located
-     * object, which drops furniture touching the object and survives pose drift.
-     */
+    /** Where the object may be, in a framed view. */
+    private enum class Region {
+        /** Inside the projected capture shape (pass 1). */
+        Box,
+        /** Inside the framing circle around the located object, which drops furniture touching it. */
+        Disc,
+        /** Close-ups: inside the projected capture shape (the view lies inside the photo). */
+        BoxInPhoto,
+    }
+
+    /** Returns the framed photo and the object's alpha (0..1), restricted to [region]. */
     private suspend fun segment(
         meta: ScanMetadata,
         frame: ScanFrame,
         matrix: Matrix,
         size: Int,
-        onObject: Boolean,
+        region: Region,
     ): Pair<Bitmap, FloatArray>? {
-        val corners = meta.box.corners(meta.boxBase).map { frame.project(it) ?: return null }
-        val photo = BitmapFactory.decodeFile(frame.image.path) ?: return null
+        val outline = if (region == Region.Disc) null else shapeOutline(meta, frame) ?: return null
+        val photo = decodePhoto(frame, matrix, size) ?: return null
         val view = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         Canvas(view).apply {
             drawColor(android.graphics.Color.WHITE)
-            drawBitmap(photo, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+            drawBitmap(photo.bitmap, Matrix(matrix).apply { preScale(photo.scale, photo.scale) }, Paint(Paint.FILTER_BITMAP_FLAG))
         }
-        photo.recycle()
-        val hull = if (onObject) framingDisc(size) else boxHull(corners, matrix, size)
+        photo.bitmap.recycle()
+        val hull = if (outline == null) framingDisc(size) else outlineMask(outline, matrix, size)
         val alpha = if (useColorSegmenter) {
             val pixels = IntArray(size * size)
             view.getPixels(pixels, 0, size, 0, 0, size, size)
@@ -261,11 +306,21 @@ class CutoutProcessor(context: Context) {
             }
         }
         if (count < size * size / 400) return null
+        val mx = (sx / count).toFloat()
+        val my = (sy / count).toFloat()
+        var extent2 = 0f
+        for (i in alpha.indices) {
+            if (alpha[i] > 0.5f) {
+                val dx = i % size - mx
+                val dy = i / size - my
+                extent2 = maxOf(extent2, dx * dx + dy * dy)
+            }
+        }
         val inverse = Matrix().also { if (!matrix.invert(it)) return null }
-        val point = floatArrayOf((sx / count).toFloat(), (sy / count).toFloat())
+        val point = floatArrayOf(mx, my)
         inverse.mapPoints(point)
         val viewRadius = sqrt(count / Math.PI).toFloat()
-        return Silhouette(point[0], point[1], inverse.mapRadius(viewRadius))
+        return Silhouette(point[0], point[1], inverse.mapRadius(viewRadius), inverse.mapRadius(sqrt(extent2)))
     }
 
     private fun framingDisc(size: Int): BooleanArray {
@@ -278,20 +333,64 @@ class CutoutProcessor(context: Context) {
         }
     }
 
-    /** Pixels inside the projected capture box, slightly enlarged to tolerate pose error. */
-    private fun boxHull(corners: List<FloatArray>, matrix: Matrix, size: Int): BooleanArray {
-        val points = FloatArray(corners.size * 2)
-        corners.forEachIndexed { i, c ->
+    /**
+     * Outline of the capture shape (cuboid or dome) in photo pixels: convex hull of its projected
+     * points. Null when part of it is behind the camera.
+     */
+    private fun shapeOutline(meta: ScanMetadata, frame: ScanFrame): List<FloatArray>? {
+        val box = meta.box
+        val base = meta.boxBase
+        val points = when (box.shape) {
+            BoxShape.Cuboid -> box.corners(base)
+            BoxShape.Dome -> buildList {
+                for (lat in 0..90 step 15) {
+                    val phi = Math.toRadians(lat.toDouble())
+                    for (lon in 0 until 360 step 15) {
+                        val theta = Math.toRadians(lon.toDouble())
+                        add(
+                            floatArrayOf(
+                                base[0] + box.domeRadius * (cos(phi) * cos(theta)).toFloat(),
+                                base[1] + box.height * sin(phi).toFloat(),
+                                base[2] + box.domeRadius * (cos(phi) * sin(theta)).toFloat(),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        return convexHull(points.map { frame.project(it) ?: return null })
+    }
+
+    /** Andrew's monotone chain on the (u, v) of the points. */
+    private fun convexHull(points: List<FloatArray>): List<FloatArray> {
+        val sorted = points.sortedWith(compareBy({ it[0] }, { it[1] }))
+        if (sorted.size < 3) return sorted
+        fun cross(o: FloatArray, a: FloatArray, b: FloatArray) = (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+        val lower = ArrayList<FloatArray>()
+        for (p in sorted) {
+            while (lower.size >= 2 && cross(lower[lower.size - 2], lower[lower.size - 1], p) <= 0) lower.removeAt(lower.size - 1)
+            lower += p
+        }
+        val upper = ArrayList<FloatArray>()
+        for (p in sorted.asReversed()) {
+            while (upper.size >= 2 && cross(upper[upper.size - 2], upper[upper.size - 1], p) <= 0) upper.removeAt(upper.size - 1)
+            upper += p
+        }
+        return lower.dropLast(1) + upper.dropLast(1)
+    }
+
+    /** Pixels inside the projected outline, slightly enlarged to tolerate pose error. */
+    private fun outlineMask(outline: List<FloatArray>, matrix: Matrix, size: Int): BooleanArray {
+        val points = FloatArray(outline.size * 2)
+        outline.forEachIndexed { i, c ->
             points[2 * i] = c[0]
             points[2 * i + 1] = c[1]
         }
         matrix.mapPoints(points)
         val path = Path()
-        for (face in BOX_FACES) {
-            path.moveTo(points[2 * face[0]], points[2 * face[0] + 1])
-            for (k in 1 until face.size) path.lineTo(points[2 * face[k]], points[2 * face[k] + 1])
-            path.close()
-        }
+        path.moveTo(points[0], points[1])
+        for (k in 1 until outline.size) path.lineTo(points[2 * k], points[2 * k + 1])
+        path.close()
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL_AND_STROKE
@@ -303,6 +402,21 @@ class CutoutProcessor(context: Context) {
         bitmap.getPixels(pixels, 0, size, 0, 0, size, size)
         bitmap.recycle()
         return BooleanArray(pixels.size) { (pixels[it] ushr 24) > 127 }
+    }
+
+    private class Photo(val bitmap: Bitmap, val scale: Float)
+
+    /**
+     * Decodes the photo at no more than about twice the resolution the framed view needs: full
+     * resolution photos (~4000 px) are large. [scale] maps decoded pixels back to photo pixels.
+     */
+    private fun decodePhoto(frame: ScanFrame, matrix: Matrix, size: Int): Photo? {
+        val viewScale = matrix.mapRadius(1f)  // view pixels per photo pixel
+        var sample = 1
+        while (viewScale * sample * 2 <= 0.5f && sample < 8) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(frame.image.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return null
+        return Photo(bitmap, frame.width.toFloat() / bitmap.width)
     }
 
     /** Drops small detached blobs (bits of table, background objects grazing the box). */
@@ -348,15 +462,11 @@ class CutoutProcessor(context: Context) {
         const val SIZE = 1024
         private const val PASS1_SIZE = 512
         private const val FILL = 0.92f
-        private const val OBJECT_MARGIN = 1.25f
+        private const val OBJECT_MARGIN = 1.12f
         private const val EDGE_LOW = 0.35f
         private const val EDGE_HIGH = 0.75f
         private const val HULL_MARGIN = 0.03f
         private const val MIN_PART_RATIO = 0.15f
         private const val MODEL_STALL_MS = 120_000L
-        private val BOX_FACES = listOf(
-            intArrayOf(0, 1, 2, 3), intArrayOf(4, 5, 6, 7),
-            intArrayOf(0, 1, 5, 4), intArrayOf(1, 2, 6, 5), intArrayOf(2, 3, 7, 6), intArrayOf(3, 0, 4, 7),
-        )
     }
 }

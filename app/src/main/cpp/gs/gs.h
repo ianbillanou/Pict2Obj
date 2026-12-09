@@ -25,6 +25,7 @@ struct View {
     Camera cam;
     std::vector<uint8_t> rgb;    // width*height*3, already composited on white
     std::vector<uint8_t> alpha;  // width*height
+    bool partial = false;        // close-up: the object may run past the frame
 };
 
 struct Gaussians {

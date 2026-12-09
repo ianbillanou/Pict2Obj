@@ -13,12 +13,14 @@ object NativeMesh {
     class TextureView(val image: File, val mask: File, val camera: SplatCamera)
 
     /**
-     * Shape from the small [views] (ARGB, alpha = mask), photo texture from [textureViews] (read
+     * Shape from the small [views] (ARGB, alpha = mask; [closeUps] marks views that show only part
+     * of the object, which have no say outside their frame), photo texture from [textureViews] (read
      * one at a time natively). Returns the number of vertices written, 0 on failure.
      */
     fun build(
         views: List<IntArray>,
         cameras: List<SplatCamera>,
+        closeUps: List<Boolean>,
         size: Int,
         textureViews: List<TextureView>,
         center: FloatArray,
@@ -26,7 +28,9 @@ object NativeMesh {
         floorY: Float,
         glb: File,
     ): Int {
-        val params = floatArrayOf(center[0], center[1], center[2], radius, floorY)
+        // After the 5 shape values: one flag per view, 1 for a close-up (only part of the object in frame).
+        val params = floatArrayOf(center[0], center[1], center[2], radius, floorY) +
+            FloatArray(views.size) { if (closeUps[it]) 1f else 0f }
         return nativeBuild(
             views.toTypedArray(), pack(cameras), size, params,
             textureViews.map { it.image.path }.toTypedArray(),
