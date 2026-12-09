@@ -164,7 +164,7 @@ class ManualScreenshots {
 
     // ---- Capture ----
 
-    private val objectBox = CaptureBox(width = 0.09f, depth = 0.09f, height = 0.13f, yawDeg = 35f)
+    private val objectBox = CaptureBox(width = 0.09f, depth = 0.09f, height = 0.13f, yawDeg = 0f)
 
     @Test
     fun captureFindSurface() = shoot("03_capture_recherche_table") {
@@ -207,8 +207,8 @@ class ManualScreenshots {
 
     @Test
     fun captureOverview() {
-        // Same sectors as in the drawn background (tools/manual_overlay.py, frames 0-15 of the flacon scan).
-        val filledIndices = setOf(3, 4, 5, 6, 9, 13, 14, 15, 16, 17, 18, 20, 22)
+        // Same sectors as in the drawn background (tools/manual_overlay.py, frames 0-5 of the flacon scan).
+        val filledIndices = setOf(2, 4, 13, 14)
         val coverage = sectors.indices.map { it in filledIndices }
         shoot("06_capture_tour_ensemble") {
             CameraBackground("bg_overview.jpg") {
@@ -218,13 +218,13 @@ class ManualScreenshots {
                         guidance = Guidance.MoveToEmptySpot,
                         boxPlaced = true,
                         box = objectBox,
-                        photoCount = 16,
+                        photoCount = 6,
                         filledSectors = coverage.count { it },
                         totalSectors = sectors.size,
-                        sheetPhotoCount = 16,
+                        sheetPhotoCount = 6,
                         coverage = coverage,
-                        currentSector = 13,
-                        cameraAzimuthDeg = 70f,
+                        currentSector = 15,
+                        cameraAzimuthDeg = 165f,
                         pass = CapturePass.Overview,
                     ),
                     sectors, noCapture, onExit = {},

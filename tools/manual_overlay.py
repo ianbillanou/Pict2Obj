@@ -1,7 +1,7 @@
 """Draws the capture box, coverage dots and close-up dome tiles (as the app draws them in AR) on real
 photos of a scan, for the user manual backgrounds (app/src/test/resources/manual).
 Usage: python3 tools/manual_overlay.py <unzipped scan folder> <output folder>"""
-import json, math, sys
+import json, math, sys, os
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -14,7 +14,7 @@ SCREEN_ASPECT = 3120 / 1440
 
 def cam_setup(f):
     if "sheet_transform_matrix" in f:
-        T = np.array(d["pict2obj"]["sheet"]["world_from_sheet"]) @ np.array(f["sheet_transform_matrix"])
+        T = np.array(f["sheet_transform_matrix"])  # camera in the sheet frame (box drawn in that frame)
     else:
         T = np.array(f["arcore_transform_matrix"])
     return np.linalg.inv(T), f["fl_x"], f["fl_y"], f["cx"], f["cy"], T[:3, 3]
@@ -146,19 +146,21 @@ def tile_index(e, a):
         k += n
     return None
 
+OVF = int(os.environ.get("OVF", "6"))
 if __name__ == "__main__":
     out = sys.argv[2]
-    small = dict(box, width=0.09, depth=0.09, height=0.13)
-    dome = dict(box, width=0.13, depth=0.13, height=0.065, shape="dome")
+    small = dict(box, width=0.09, depth=0.09, height=0.13, base_center=[0.0, 0.0, 0.0], yaw_deg=0.0)
+    dome = dict(box, width=0.13, depth=0.13, height=0.065, shape="dome", base_center=[0.0, 0.0, 0.0], yaw_deg=0.0)
     render(0, "place", f"{out}/bg_place_cuboid.jpg", b=small)
     render(0, "place", f"{out}/bg_place_dome.jpg", b=dome)
     render(0, "none", f"{out}/bg_plain.jpg", b=small)
     filled = [False]*23
-    for i in range(0, 16):
+    for i in range(0, OVF):
         e, a, _ = cam_angles(i, small); s_ = sector_index(e, a)
         if s_ is not None: filled[s_] = True
-    e, a, _ = cam_angles(16, small); cur = sector_index(e, a)
-    render(16, "overview", f"{out}/bg_overview.jpg", b=small, filled=filled, current=cur)
+    e, a, _ = cam_angles(OVF, small); cur = sector_index(e, a)
+    print("overview filled", [i for i in range(23) if filled[i]], "camera", cam_angles(OVF, small))
+    render(OVF, "overview", f"{out}/bg_overview.jpg", b=small, filled=filled, current=cur)
     print("overview filled", sum(filled), "current", cur)
     counts = {}
     for i in range(24, 84):
