@@ -9,6 +9,12 @@ object NativeMesh {
         System.loadLibrary("gs")
     }
 
+    /**
+     * [resolution]: voxels across the object; [alignPasses]: photo alignment passes before the
+     * texture (0 = none); [sharpness]: 0 blends the photos, > 0 favours the best photo per triangle.
+     */
+    data class MeshOptions(val resolution: Int, val alignPasses: Int, val sharpness: Float)
+
     /** A full-size cut-out view (JPEG + PNG mask) used for the photo texture. */
     class TextureView(val image: File, val mask: File, val camera: SplatCamera)
 
@@ -27,6 +33,8 @@ object NativeMesh {
         radius: Float,
         floorY: Float,
         atlasSize: Int,
+        options: MeshOptions,
+        splat: File?,
         glb: File,
     ): Int {
         // After the 5 shape values: one flag per view, 1 for a close-up (only part of the object in frame).
@@ -38,6 +46,8 @@ object NativeMesh {
             textureViews.map { it.mask.path }.toTypedArray(),
             pack(textureViews.map { it.camera }),
             atlasSize,
+            floatArrayOf(options.resolution.toFloat(), options.alignPasses.toFloat(), options.sharpness),
+            splat?.path,
             glb.path,
         )
     }
@@ -61,6 +71,8 @@ object NativeMesh {
         textureMasks: Array<String>,
         textureCameras: FloatArray,
         atlasSize: Int,
+        options: FloatArray,
+        splatPath: String?,
         glbPath: String,
     ): Int
 }

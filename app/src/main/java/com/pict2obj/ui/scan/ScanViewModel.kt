@@ -12,7 +12,9 @@ import com.pict2obj.mesh.MeshBuilder
 import com.pict2obj.mesh.MeshFiles
 import com.pict2obj.recon.NativeSplat
 import com.pict2obj.recon.BrushTrainer
+import com.pict2obj.settings.MeshShape
 import com.pict2obj.settings.ReconSettings
+import com.pict2obj.mesh.NativeMesh
 import com.pict2obj.scans.DebugReport
 import com.pict2obj.recon.Reconstructor
 import com.pict2obj.recon.SplatQuality
@@ -169,9 +171,24 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
             try {
                 val started = System.currentTimeMillis()
                 DebugReport.event(scanDir, "3D object: start")
-                val texture = ReconSettings.textureQuality(getApplication())
-                DebugReport.event(scanDir, "3D object: texture $texture")
-                val glb = MeshBuilder().build(scanDir, texture)
+                val app = getApplication<Application>()
+                val texture = ReconSettings.textureQuality(app)
+                val painting = ReconSettings.painting(app)
+                val grid = ReconSettings.grid(app)
+                val align = ReconSettings.alignPhotos(app)
+                val wantsSplat = ReconSettings.shape(app) == MeshShape.Splat
+                val splat = modelFiles.ply.takeIf { wantsSplat && it.isFile }
+                DebugReport.event(
+                    scanDir,
+                    "3D object: texture $texture, painting $painting, grid $grid, align $align, " +
+                        "shape ${if (splat != null) "splat" else if (wantsSplat) "hull (no splat yet)" else "hull"}",
+                )
+                val options = NativeMesh.MeshOptions(
+                    resolution = grid.resolution,
+                    alignPasses = if (align) ALIGN_PASSES else 0,
+                    sharpness = painting.sharpness,
+                )
+                val glb = MeshBuilder().build(scanDir, texture, options, splat)
                 DebugReport.event(scanDir, "3D object: done in ${System.currentTimeMillis() - started} ms, ${glb.length() / 1024} KB")
                 _uiState.update { it.copy(mesh = MeshState.Ready(glb)) }
             } catch (e: CancellationException) {
@@ -376,6 +393,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
 
     companion object {
         private const val TAG = "ScanViewModel"
+        private const val ALIGN_PASSES = 3
         private const val PREVIEW_SIZE = 512
         private const val VIEWER_SIZE = 512
         private const val SHARE_RENDER_SIZE = 1024

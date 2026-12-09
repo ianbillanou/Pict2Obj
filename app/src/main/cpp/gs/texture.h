@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "mesh.h"
@@ -18,9 +19,19 @@ struct TexturedMesh {
     std::vector<uint8_t> atlas;   // atlasSize² × 3 (RGB)
 };
 
+// Per-view 2D shift (view pixels) that best lines each view up with the others on the mesh
+// surface. [views] can be reduced copies: shifts are in their pixels. Empty or degenerate input
+// gives zero shifts.
+std::vector<std::pair<float, float>> alignViews(const Mesh& mesh, const std::vector<View>& views, int iterations, int threads);
+
+// Box-filtered copy of a view at most [maxSide] pixels wide, with its camera scaled to match.
+View reduceView(const View& v, int maxSide);
+
 class Texturer {
 public:
-    Texturer(const Mesh& mesh, int maxAtlas, int threads);
+    // [sharpness] 0: blend the photos facing each texel; > 0: soft choice of the single best photo
+    // per triangle (frontal and detailed), larger = sharper choice.
+    Texturer(const Mesh& mesh, int maxAtlas, int threads, float sharpness = 0.f);
     // Accumulates one view (rgb + alpha at the camera's size).
     void addView(const View& view);
     TexturedMesh finish();
@@ -28,11 +39,13 @@ public:
 private:
     const Mesh& mesh_;
     int threads_;
+    float sharpness_;
     int cell_ = 8;
     int cellsPerRow_ = 1;
     int atlas_ = 8;
     std::vector<float> sum_;     // atlas² × 4 (r, g, b, weight)
     std::vector<Vec3> faceNormal_;
+    std::vector<float> bestScore_;  // per triangle: best photo score so far (log scale)
 
     // Corner i (0..2) of triangle t in atlas pixels.
     void corner(size_t t, int i, float& x, float& y) const;

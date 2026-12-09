@@ -13,7 +13,6 @@
 
 namespace {
 
-constexpr int kMeshResolution = 192;  // voxels across the object
 constexpr int kJpegQuality = 90;
 
 struct Handle {
@@ -39,6 +38,23 @@ std::string str(JNIEnv* env, jstring s) {
     std::string out(c);
     env->ReleaseStringUTFChars(s, c);
     return out;
+}
+
+// Loads texture view [v] (JPEG + PNG mask) with its camera from the packed [cams] (18 floats each).
+bool loadTextureView(JNIEnv* env, jobjectArray images, jobjectArray masks, const std::vector<float>& cams, int v, gs::View& view) {
+    auto image = static_cast<jstring>(env->GetObjectArrayElement(images, v));
+    auto mask = static_cast<jstring>(env->GetObjectArrayElement(masks, v));
+    const bool ok = image && mask && gs::loadView(str(env, image), str(env, mask), view);
+    if (image) env->DeleteLocalRef(image);
+    if (mask) env->DeleteLocalRef(mask);
+    if (!ok || cams.size() < static_cast<size_t>(v + 1) * 18) return false;
+    const int w = view.cam.width, h = view.cam.height;
+    std::memcpy(view.cam.R, &cams[v * 18], 9 * sizeof(float));
+    std::memcpy(view.cam.t, &cams[v * 18 + 9], 3 * sizeof(float));
+    std::memcpy(view.cam.A, &cams[v * 18 + 12], 6 * sizeof(float));
+    view.cam.width = w;
+    view.cam.height = h;
+    return true;
 }
 
 }  // namespace
@@ -134,14 +150,23 @@ JNIEXPORT void JNICALL Java_com_pict2obj_recon_NativeSplat_nativeRelease(JNIEnv*
 
 // views: ARGB int arrays (alpha = mask), all size×size. cameras: 18 floats per view (R, t, A).
 // params: object centre xyz, radius, floor height, then one close-up flag per view.
+
 JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params,
-    jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jint atlasSize, jstring glbPath) {
+    jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jint atlasSize, jfloatArray options,
+    jstring splatPath, jstring glbPath) {
+    // options: [voxels across the object, photo alignment passes, best-photo sharpness (0 = blend)].
+    float opt[3] = {192.f, 0.f, 0.f};
+    if (options) env->GetFloatArrayRegion(options, 0, std::min<jsize>(3, env->GetArrayLength(options)), opt);
+    const int resolution = std::max(64, std::min(384, static_cast<int>(opt[0])));
+    const int alignPasses = std::max(0, std::min(5, static_cast<int>(opt[1])));
+    const float sharpness = std::max(0.f, std::min(50.f, opt[2]));
     const int count = env->GetArrayLength(pixels);
     std::vector<float> cams(count * 18);
     env->GetFloatArrayRegion(cameras, 0, count * 18, cams.data());
     std::vector<float> p(env->GetArrayLength(params), 0.0f);
     env->GetFloatArrayRegion(params, 0, static_cast<jsize>(p.size()), p.data());
+    if (p.size() < 5 || count < 1 || size < 8) return 0;
     std::vector<gs::View> views(count);
     for (int v = 0; v < count; ++v) {
         gs::View& view = views[v];
@@ -169,7 +194,13 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     mp.center = gs::Vec3{p[0], p[1], p[2]};
     mp.radius = p[3];
     mp.floorY = p[4];
-    mp.resolution = kMeshResolution;
+    mp.resolution = resolution;
+    gs::SurfacePoints surface;
+    if (splatPath) {
+        surface = gs::readSplatSurface(str(env, splatPath), 0.3f);
+        __android_log_print(ANDROID_LOG_INFO, "Pict2Obj", "Mesh: %zu splat surface points", surface.center.size());
+        if (surface.center.size() >= 1000) mp.surface = &surface;
+    }
     gs::Mesh mesh = gs::buildMesh(views, mp, 0);
     views.clear();
     views.shrink_to_fit();
@@ -180,22 +211,30 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     if (texCount > 0) {
         std::vector<float> tc(texCount * 18);
         env->GetFloatArrayRegion(texCameras, 0, texCount * 18, tc.data());
-        gs::Texturer texturer(mesh, atlasSize, 0);
+        // Optional first pass: line up every photo with the others on the mesh (small 2D shift
+        // each), using reduced copies so all of them fit in memory at once.
+        std::vector<std::pair<float, float>> shifts(texCount, {0.f, 0.f});
+        std::vector<int> reducedWidth(texCount, 0);
+        if (alignPasses > 0) {
+            std::vector<gs::View> reduced(texCount);
+            for (int v = 0; v < texCount; ++v) {
+                gs::View view;
+                if (!loadTextureView(env, texImages, texMasks, tc, v, view)) continue;
+                reduced[v] = gs::reduceView(view, 512);
+                reducedWidth[v] = reduced[v].cam.width;
+            }
+            shifts = gs::alignViews(mesh, reduced, alignPasses, 0);
+        }
+        gs::Texturer texturer(mesh, atlasSize, 0, sharpness);
         int used = 0;
         for (int v = 0; v < texCount; ++v) {
-            auto image = static_cast<jstring>(env->GetObjectArrayElement(texImages, v));
-            auto mask = static_cast<jstring>(env->GetObjectArrayElement(texMasks, v));
             gs::View view;
-            bool ok = gs::loadView(str(env, image), str(env, mask), view);
-            env->DeleteLocalRef(image);
-            env->DeleteLocalRef(mask);
-            if (!ok) continue;
-            const int w = view.cam.width, h = view.cam.height;
-            std::memcpy(view.cam.R, &tc[v * 18], 9 * sizeof(float));
-            std::memcpy(view.cam.t, &tc[v * 18 + 9], 3 * sizeof(float));
-            std::memcpy(view.cam.A, &tc[v * 18 + 12], 6 * sizeof(float));
-            view.cam.width = w;
-            view.cam.height = h;
+            if (!loadTextureView(env, texImages, texMasks, tc, v, view)) continue;
+            if (reducedWidth[v] > 0 && v < static_cast<int>(shifts.size())) {
+                const float k = static_cast<float>(view.cam.width) / reducedWidth[v];
+                view.cam.A[2] += shifts[v].first * k;
+                view.cam.A[5] += shifts[v].second * k;
+            }
             texturer.addView(view);
             ++used;
         }
