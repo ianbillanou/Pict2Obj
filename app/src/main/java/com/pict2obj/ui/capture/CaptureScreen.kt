@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -309,8 +310,14 @@ private fun CaptureControls(state: CaptureEngineState, actions: CaptureActions) 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Spacer(Modifier.size(110.dp))
-            FilledTonalButton(onClick = actions::onManualShot, shape = CircleShape, modifier = Modifier.size(84.dp)) {
-                Text(stringResource(R.string.capture_manual))
+            FilledTonalButton(
+                onClick = actions::onManualShot,
+                shape = CircleShape,
+                // Default 24 dp side padding leaves too little room in a round button: "Phot/o".
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier.size(84.dp),
+            ) {
+                Text(stringResource(R.string.capture_manual), maxLines = 1, softWrap = false)
             }
             OutlinedButton(
                 onClick = actions::onFinish,
