@@ -24,21 +24,39 @@ jobs:
       - name: Check JNI bindings
         run: python3 tools/check_jni.py
 
-      # GPU splat trainer (Brush, Rust): libpict2obj_brush.so for arm64.
+      # GPU splat trainer (Brush, Rust): libpict2obj_brush.so for arm64. It only changes with our
+      # Rust sources or the build script, so the finished library is cached and the ~15 min Rust
+      # build runs only when one of them changes.
+      - name: Restore GPU splat trainer
+        id: brush-lib
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/jniLibs
+          key: brush-lib-${{ hashFiles('native/brush-train/**', 'tools/build_brush.sh') }}
+
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.brush-lib.outputs.cache-hit != 'true'
         with:
           targets: aarch64-linux-android
 
       - uses: taiki-e/install-action@v2
+        if: steps.brush-lib.outputs.cache-hit != 'true'
         with:
           tool: cargo-ndk
 
+      - name: Fetch Brush sources
+        if: steps.brush-lib.outputs.cache-hit != 'true'
+        run: tools/build_brush.sh prepare
+
+      # After the sources are there, so that their Cargo.lock keys the compiled-dependency cache.
       - uses: Swatinem/rust-cache@v2
+        if: steps.brush-lib.outputs.cache-hit != 'true'
         with:
           workspaces: build/brush-src -> target
           cache-on-failure: true
 
       - name: Build GPU splat trainer
+        if: steps.brush-lib.outputs.cache-hit != 'true'
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" tools/build_brush.sh
 
       - name: Build

@@ -2,7 +2,7 @@
 # Builds libpict2obj_brush.so (GPU Gaussian Splatting trainer, from Brush) for the app.
 # Brush is checked out at a pinned commit and our small C entry point (native/brush-train) is
 # built inside its workspace, so Brush's own dependency pins and patches apply.
-# Needs: rustup target aarch64-linux-android, cargo-ndk, ANDROID_NDK_HOME.
+# Usage: build_brush.sh [android|host|prepare]. Needs: rustup target aarch64-linux-android, cargo-ndk, ANDROID_NDK_HOME.
 set -euo pipefail
 BRUSH_REPO=https://github.com/ArthurBrussee/brush
 BRUSH_REV=d43bd1e6b232c4d85112bdf7ad1c317b3973915e
@@ -38,7 +38,10 @@ pub(crate) async fn pick_file() -> std::io::Result<File> {
 RS
 
 cd "$SRC"
-if [ "${1:-android}" = "host" ]; then
+MODE="${1:-android}"
+if [ "$MODE" = "prepare" ]; then
+  exit 0  # sources only (CI restores the Rust build cache before building)
+elif [ "$MODE" = "host" ]; then
   cargo build --release -p pict2obj-brush
 else
   cargo ndk -t arm64-v8a -P 26 -o "$OUT" build --release -p pict2obj-brush
