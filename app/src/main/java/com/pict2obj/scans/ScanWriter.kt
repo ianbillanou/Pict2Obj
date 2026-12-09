@@ -3,7 +3,9 @@ package com.pict2obj.scans
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
+import com.google.ar.core.Pose
 import com.pict2obj.capture.CaptureBox
+import com.pict2obj.capture.SheetPose
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -18,14 +20,19 @@ import java.io.File
 class ScanWriter(val directory: File, private val box: CaptureBox, private val boxBase: FloatArray) {
     private val imagesDir = File(directory, "images").apply { mkdirs() }
     private val frames = JSONArray()
+    private val records = ArrayList<PoseRecord>()
 
     val frameCount: Int get() = frames.length()
+    val sheetFrameCount: Int get() = records.count { it.sheet != null }
+
+    private class PoseRecord(val arcore: Pose, val sheet: SheetPose?)
 
     fun addFrame(
         nv21: ByteArray,
         width: Int,
         height: Int,
-        cameraToWorldColumnMajor: FloatArray,
+        cameraToWorld: Pose,
+        sheet: SheetPose?,
         rawCameraToWorldColumnMajor: FloatArray,
         anchorColumnMajor: FloatArray,
         intrinsics: Intrinsics,
@@ -41,7 +48,6 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
         frames.put(
             JSONObject()
                 .put("file_path", "images/$name")
-                .put("transform_matrix", rowMajor(cameraToWorldColumnMajor))
                 .put("arcore_transform_matrix", rowMajor(rawCameraToWorldColumnMajor))
                 .put("anchor_matrix", rowMajor(anchorColumnMajor))
                 .put("fl_x", intrinsics.fx.toDouble())
@@ -52,14 +58,69 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
                 .put("h", height)
                 .put("sharpness", sharpness)
                 .put("sector", sectorIndex ?: -1)
-                .put("timestamp_ns", timestampNs),
+                .put("timestamp_ns", timestampNs)
+                .apply {
+                    if (sheet != null) {
+                        put("sheet_transform_matrix", rowMajor(sheet.cameraToSheet))
+                        put("sheet_markers", sheet.markerCount)
+                        put("sheet_rms_px", sheet.rmsErrorPx)
+                    }
+                },
         )
+        records += PoseRecord(cameraToWorld, sheet)
         writeJson(complete = false)
     }
 
     fun finish() = writeJson(complete = true)
 
+    /**
+     * When the marker sheet was seen often enough, poses come from it (no drift): the sheet is
+     * placed in the ARCore frame once, from the first sightings, then each sheet-based camera pose
+     * is mapped through that fixed transform. Frames without the sheet keep their ARCore pose and
+     * are flagged so the reconstruction can drop them.
+     */
+    private fun assignPoses(): JSONObject {
+        val sheetRecords = records.filter { it.sheet != null }
+        val useSheet = sheetRecords.size >= MIN_SHEET_FRAMES
+        val worldFromSheet = if (useSheet) {
+            averagePose(sheetRecords.take(SHEET_ANCHOR_FRAMES).map { it.arcore.compose(it.sheet!!.cameraToSheet.inverse()) })
+        } else {
+            null
+        }
+        records.forEachIndexed { i, record ->
+            val frame = frames.getJSONObject(i)
+            val sheet = record.sheet
+            if (worldFromSheet != null && sheet != null) {
+                frame.put("transform_matrix", rowMajor(worldFromSheet.compose(sheet.cameraToSheet)))
+                frame.put("pose_source", "sheet")
+            } else {
+                frame.put("transform_matrix", rowMajor(record.arcore))
+                frame.put("pose_source", "arcore")
+            }
+        }
+        return JSONObject()
+            .put("used", useSheet)
+            .put("frames_with_sheet", sheetRecords.size)
+            .apply { worldFromSheet?.let { put("world_from_sheet", rowMajor(it)) } }
+    }
+
+    private fun averagePose(poses: List<Pose>): Pose {
+        val t = FloatArray(3)
+        val q = FloatArray(4)
+        val reference = poses.first().rotationQuaternion
+        poses.forEach { pose ->
+            val tr = pose.translation
+            for (i in 0 until 3) t[i] += tr[i] / poses.size
+            val qr = pose.rotationQuaternion
+            val sign = if ((0 until 4).sumOf { (qr[it] * reference[it]).toDouble() } < 0) -1f else 1f
+            for (i in 0 until 4) q[i] += sign * qr[i]
+        }
+        val norm = kotlin.math.sqrt(q.sumOf { (it * it).toDouble() }).toFloat()
+        return Pose(t, FloatArray(4) { q[it] / norm })
+    }
+
     private fun writeJson(complete: Boolean) {
+        val sheetInfo = assignPoses()
         val first = frames.optJSONObject(0)
         val root = JSONObject()
             .put("camera_model", "PINHOLE")
@@ -67,8 +128,9 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
             .put(
                 "pict2obj",
                 JSONObject()
-                    .put("version", 2)
-                    .put("poses", "transform_matrix = camera pose relative to the object anchor, in the frame of the anchor at capture start; arcore_transform_matrix = raw ARCore pose")
+                    .put("version", 3)
+                    .put("poses", "transform_matrix: from the printed marker sheet when pose_source = sheet, else ARCore pose relative to the object anchor (frame of the anchor at capture start); arcore_transform_matrix = raw ARCore pose; sheet_transform_matrix = camera in the sheet frame (origin sheet centre, +Y up)")
+                    .put("sheet", sheetInfo)
                     .put("complete", complete)
                     .put("convention", "ARCore world (metres, +Y up); camera +X right, +Y up, -Z forward; images in sensor orientation")
                     .put(
@@ -89,6 +151,8 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
         tmp.renameTo(File(directory, TRANSFORMS_FILE))
     }
 
+    private fun rowMajor(pose: Pose) = rowMajor(FloatArray(16).also { pose.toMatrix(it, 0) })
+
     private fun rowMajor(m: FloatArray) = JSONArray(
         (0 until 4).map { row -> JSONArray((0 until 4).map { col -> m[col * 4 + row].toDouble() }) },
     )
@@ -97,6 +161,8 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
 
     companion object {
         const val TRANSFORMS_FILE = "transforms.json"
+        private const val MIN_SHEET_FRAMES = 8
+        private const val SHEET_ANCHOR_FRAMES = 5
         private const val JPEG_QUALITY = 94
     }
 }

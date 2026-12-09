@@ -76,4 +76,15 @@ class ScanRepository(context: Context) {
         }
         zip
     }
+
+    /** Copies the printable marker sheet out of the assets so it can be opened / printed. */
+    suspend fun markerSheetForSharing(): File = withContext(Dispatchers.IO) {
+        val file = File(File(appContext.cacheDir, "share").apply { mkdirs() }, MARKER_SHEET_ASSET)
+        appContext.assets.open(MARKER_SHEET_ASSET).use { input -> file.outputStream().use { input.copyTo(it) } }
+        file
+    }
+
+    private companion object {
+        const val MARKER_SHEET_ASSET = "pict2obj_feuille_A4.pdf"
+    }
 }

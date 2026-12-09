@@ -14,6 +14,7 @@
     <string name="home_cancel">Annuler</string>
     <string name="home_preparing">Préparation…</string>
     <string name="home_share_chooser">Envoyer le scan</string>
+    <string name="home_marker_sheet">Feuille à imprimer (A4) pour des scans plus précis</string>
 
     <!-- Capture -->
     <string name="capture_close">Fermer</string>
@@ -26,6 +27,7 @@
     <string name="capture_confirm_box">Valider la boîte et commencer</string>
     <string name="capture_progress">%1$d photos · zones couvertes %2$d / %3$d</string>
     <string name="capture_manual">Photo</string>
+    <string name="capture_sheet_seen">Feuille repérée sur %1$d / %2$d photos</string>
     <string name="capture_finish">Terminer</string>
     <string name="capture_finished_title">Scan terminé</string>
     <string name="capture_finished_text">%1$d photos enregistrées avec leur position.</string>

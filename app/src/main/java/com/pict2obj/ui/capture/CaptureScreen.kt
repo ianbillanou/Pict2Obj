@@ -199,6 +199,13 @@ private fun CaptureOverlay(
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White,
                     )
+                    if (state.photoCount > 0) {
+                        Text(
+                            stringResource(R.string.capture_sheet_seen, state.sheetPhotoCount, state.photoCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (state.sheetPhotoCount > 0) Color(0xFF4CFF66) else Color.White.copy(alpha = 0.7f),
+                        )
+                    }
                 }
             }
             Column(horizontalAlignment = Alignment.End) {

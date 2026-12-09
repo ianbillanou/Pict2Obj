@@ -62,6 +62,7 @@ data class CaptureEngineState(
     val lastIssue: QualityIssue? = null,
     val error: EngineError? = null,
     val imageSize: String = "",
+    val sheetPhotoCount: Int = 0,
     val coverage: List<Boolean> = emptyList(),
     val currentSector: Int? = null,
     /** Camera azimuth around the object, rounded to [AZIMUTH_STEP_DEG] to limit UI updates. */
@@ -426,7 +427,6 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         val anchorNow = currentAnchor.pose
         val rawPose = camera.pose
         val objectRelative = startPose.compose(anchorNow.inverse()).compose(rawPose)
-        val cameraToWorld = FloatArray(16).also { objectRelative.toMatrix(it, 0) }
         val rawCameraToWorld = FloatArray(16).also { rawPose.toMatrix(it, 0) }
         val anchorMatrix = FloatArray(16).also { anchorNow.toMatrix(it, 0) }
         val intr = camera.imageIntrinsics
@@ -446,8 +446,9 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
                     _state.update { it.copy(lastIssue = issue) }
                     _events.trySend(CaptureEvent.PhotoRejected(issue))
                 } else {
+                    val sheet = MarkerSheet.locate(nv21, width, height, intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy)
                     target.addFrame(
-                        nv21, width, height, cameraToWorld, rawCameraToWorld, anchorMatrix,
+                        nv21, width, height, objectRelative, sheet, rawCameraToWorld, anchorMatrix,
                         intrinsics, report.sharpness, sector, timestamp,
                     )
                     acceptedSharpness += report.sharpness
@@ -455,6 +456,7 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
                     _state.update {
                         it.copy(
                             photoCount = target.frameCount,
+                            sheetPhotoCount = target.sheetFrameCount,
                             filledSectors = coverage.filledCount(),
                             coverage = coverage.snapshot().toList(),
                             lastIssue = null,
