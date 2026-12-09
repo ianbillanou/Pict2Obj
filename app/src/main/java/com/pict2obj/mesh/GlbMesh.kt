@@ -5,11 +5,17 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Geometry of a GLB written by the native builder (one primitive: POSITION, COLOR_0, indices). */
+/**
+ * Geometry of a GLB written by the native builder: one primitive with POSITION and either a
+ * photo texture (TEXCOORD_0 + JPEG image, not indexed) or vertex colours (COLOR_0 + indices).
+ */
 class GlbMesh(
-    val positions: ByteBuffer,  // float xyz
-    val colors: ByteBuffer,     // rgba bytes
-    val indices: ByteBuffer,    // uint32
+    val positions: ByteBuffer,      // float xyz
+    val vertexCount: Int,
+    val colors: ByteBuffer?,        // rgba bytes
+    val uvs: ByteBuffer?,           // float uv
+    val texture: ByteArray?,        // encoded image (JPEG/PNG)
+    val indices: ByteBuffer?,       // uint32
     val indexCount: Int,
     val min: FloatArray,
     val max: FloatArray,
@@ -35,13 +41,21 @@ class GlbMesh(
                 }
             }
             val position = accessors.getJSONObject(attributes.getInt("POSITION"))
-            val indexAccessor = primitive.getInt("indices")
+            val indexAccessor = if (primitive.has("indices")) primitive.getInt("indices") else -1
             fun vec(name: String) = position.getJSONArray(name).let { a -> FloatArray(3) { a.getDouble(it).toFloat() } }
+            val texture = json.optJSONArray("images")?.optJSONObject(0)?.let { image ->
+                val view = views.getJSONObject(image.getInt("bufferView"))
+                val offset = binStart + view.optInt("byteOffset", 0)
+                bytes.array().copyOfRange(offset, offset + view.getInt("byteLength"))
+            }
             return GlbMesh(
                 positions = slice(attributes.getInt("POSITION")),
-                colors = slice(attributes.getInt("COLOR_0")),
-                indices = slice(indexAccessor),
-                indexCount = accessors.getJSONObject(indexAccessor).getInt("count"),
+                vertexCount = position.getInt("count"),
+                colors = if (attributes.has("COLOR_0")) slice(attributes.getInt("COLOR_0")) else null,
+                uvs = if (texture != null && attributes.has("TEXCOORD_0")) slice(attributes.getInt("TEXCOORD_0")) else null,
+                texture = texture,
+                indices = if (indexAccessor >= 0) slice(indexAccessor) else null,
+                indexCount = if (indexAccessor >= 0) accessors.getJSONObject(indexAccessor).getInt("count") else 0,
                 min = vec("min"),
                 max = vec("max"),
             )

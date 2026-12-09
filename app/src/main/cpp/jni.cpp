@@ -8,8 +8,13 @@
 
 #include "gs/gs.h"
 #include "gs/mesh.h"
+#include "gs/texture.h"
 
 namespace {
+
+constexpr int kMeshResolution = 192;  // voxels across the object
+constexpr int kAtlasSize = 2048;      // texture atlas side (pixels)
+constexpr int kJpegQuality = 90;
 
 struct Handle {
     std::unique_ptr<gs::Trainer> trainer;  // null when only viewing a saved model
@@ -128,7 +133,8 @@ JNIEXPORT void JNICALL Java_com_pict2obj_recon_NativeSplat_nativeRelease(JNIEnv*
 // views: ARGB int arrays (alpha = mask), all size×size. cameras: 18 floats per view (R, t, A).
 // params: object centre xyz, radius, floor height.
 JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
-    JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params, jstring glbPath) {
+    JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params,
+    jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jstring glbPath) {
     const int count = env->GetArrayLength(pixels);
     std::vector<float> cams(count * 18);
     env->GetFloatArrayRegion(cameras, 0, count * 18, cams.data());
@@ -160,7 +166,44 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     mp.center = gs::Vec3{p[0], p[1], p[2]};
     mp.radius = p[3];
     mp.floorY = p[4];
+    mp.resolution = kMeshResolution;
     gs::Mesh mesh = gs::buildMesh(views, mp, 0);
+    views.clear();
+    views.shrink_to_fit();
+    if (mesh.index.empty()) return 0;
+
+    // Photo texture from the full-size cut-out views, loaded one at a time.
+    const int texCount = texImages ? env->GetArrayLength(texImages) : 0;
+    if (texCount > 0) {
+        std::vector<float> tc(texCount * 18);
+        env->GetFloatArrayRegion(texCameras, 0, texCount * 18, tc.data());
+        gs::Texturer texturer(mesh, kAtlasSize, 0);
+        int used = 0;
+        for (int v = 0; v < texCount; ++v) {
+            auto image = static_cast<jstring>(env->GetObjectArrayElement(texImages, v));
+            auto mask = static_cast<jstring>(env->GetObjectArrayElement(texMasks, v));
+            gs::View view;
+            bool ok = gs::loadView(str(env, image), str(env, mask), view);
+            env->DeleteLocalRef(image);
+            env->DeleteLocalRef(mask);
+            if (!ok) continue;
+            const int w = view.cam.width, h = view.cam.height;
+            std::memcpy(view.cam.R, &tc[v * 18], 9 * sizeof(float));
+            std::memcpy(view.cam.t, &tc[v * 18 + 9], 3 * sizeof(float));
+            std::memcpy(view.cam.A, &tc[v * 18 + 12], 6 * sizeof(float));
+            view.cam.width = w;
+            view.cam.height = h;
+            texturer.addView(view);
+            ++used;
+        }
+        if (used > 0) {
+            gs::TexturedMesh textured = texturer.finish();
+            std::vector<uint8_t> jpeg = gs::encodeJpeg(textured.atlas, textured.atlasSize, textured.atlasSize, kJpegQuality);
+            if (gs::writeTexturedGlb(textured, mp.floorY, jpeg, str(env, glbPath))) {
+                return static_cast<jint>(textured.position.size());
+            }
+        }
+    }
     if (!gs::writeGlb(mesh, mp.floorY, str(env, glbPath))) return 0;
     return static_cast<jint>(mesh.position.size());
 }

@@ -3,33 +3,57 @@ package com.pict2obj.mesh
 import com.pict2obj.recon.SplatCamera
 import java.io.File
 
-/** Native textured-mesh builder (visual hull + photo colours), writing a GLB file. */
+/** Native textured-mesh builder (visual hull + photo texture), writing a GLB file. */
 object NativeMesh {
     init {
         System.loadLibrary("gs")
     }
 
-    /** Returns the number of vertices written, 0 on failure. */
+    /** A full-size cut-out view (JPEG + PNG mask) used for the photo texture. */
+    class TextureView(val image: File, val mask: File, val camera: SplatCamera)
+
+    /**
+     * Shape from the small [views] (ARGB, alpha = mask), photo texture from [textureViews] (read
+     * one at a time natively). Returns the number of vertices written, 0 on failure.
+     */
     fun build(
         views: List<IntArray>,
         cameras: List<SplatCamera>,
         size: Int,
+        textureViews: List<TextureView>,
         center: FloatArray,
         radius: Float,
         floorY: Float,
         glb: File,
     ): Int {
+        val params = floatArrayOf(center[0], center[1], center[2], radius, floorY)
+        return nativeBuild(
+            views.toTypedArray(), pack(cameras), size, params,
+            textureViews.map { it.image.path }.toTypedArray(),
+            textureViews.map { it.mask.path }.toTypedArray(),
+            pack(textureViews.map { it.camera }),
+            glb.path,
+        )
+    }
+
+    private fun pack(cameras: List<SplatCamera>): FloatArray {
         val cams = FloatArray(cameras.size * 18)
         cameras.forEachIndexed { i, c ->
             c.rotation.copyInto(cams, i * 18)
             c.translation.copyInto(cams, i * 18 + 9)
             c.affine.copyInto(cams, i * 18 + 12)
         }
-        val params = floatArrayOf(center[0], center[1], center[2], radius, floorY)
-        return nativeBuild(views.toTypedArray(), cams, size, params, glb.path)
+        return cams
     }
 
     @JvmStatic private external fun nativeBuild(
-        pixels: Array<IntArray>, cameras: FloatArray, size: Int, params: FloatArray, glbPath: String,
+        pixels: Array<IntArray>,
+        cameras: FloatArray,
+        size: Int,
+        params: FloatArray,
+        textureImages: Array<String>,
+        textureMasks: Array<String>,
+        textureCameras: FloatArray,
+        glbPath: String,
     ): Int
 }
