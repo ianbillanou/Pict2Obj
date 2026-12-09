@@ -2,7 +2,7 @@
 <resources>
     <string name="ar_open">📷 Photo / vidéo en réalité augmentée</string>
     <string name="ar_media_title">Photos et vidéos AR</string>
-    <string name="ar_media_empty">Pose l\'objet 3D à côté de l\'objet réel et prends une photo ou une vidéo.</string>
+    <string name="ar_media_empty">Tes photos et vidéos AR apparaîtront ici. Pose l\'objet 3D à côté de l\'objet réel et prends une photo ou une vidéo.</string>
     <string name="ar_loading_model">Chargement du modèle 3D…</string>
     <string name="ar_model_error">Impossible de lire le modèle 3D de cet objet.</string>
     <string name="ar_demo_notice">Le modèle 3D de cet objet n\'est pas encore créé : démo avec l\'orange.</string>
