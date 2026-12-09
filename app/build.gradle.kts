@@ -68,7 +68,6 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             all {
-                it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
                 it.systemProperty("manualScreensDir", rootProject.file("docs/manual/screens").absolutePath)
                 it.maxHeapSize = "3g"
             }
