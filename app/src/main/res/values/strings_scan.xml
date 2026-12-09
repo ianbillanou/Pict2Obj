@@ -16,7 +16,7 @@
     <string name="scan_error_unknown">Le détourage a échoué.</string>
     <string name="scan_retry">Réessayer</string>
     <string name="scan_spin_description">Objet détouré</string>
-    <string name="scan_spin_hint">Glisse le doigt pour tourner autour de l\'objet (%1$d vues).</string>
+    <string name="scan_spin_hint">Glisse le doigt pour tourner autour de l\'objet, pince pour zoomer (%1$d vues).</string>
     <string name="scan_share_set">Partager %1$d photos autour de l\'objet</string>
     <string name="scan_share_one">Partager cette vue</string>
     <string name="scan_redo">Refaire le détourage</string>
