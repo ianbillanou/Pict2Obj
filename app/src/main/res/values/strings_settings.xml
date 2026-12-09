@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_open">Paramètres</string>
+    <string name="settings_title">Paramètres</string>
+    <string name="settings_capture">Prise de vue</string>
+    <string name="settings_object">Objet 3D (.glb)</string>
+    <string name="settings_texture">Qualité de la texture</string>
+    <string name="settings_texture_standard">Standard</string>
+    <string name="settings_texture_standard_hint">Texture 2048 px, environ 2 Mo. Rapide.</string>
+    <string name="settings_texture_high">Haute</string>
+    <string name="settings_texture_high_hint">Texture 4096 px redessinée depuis les photos d\'origine. Plus net de près, environ 4× plus lourd, environ 1 min de plus.</string>
+    <string name="settings_texture_note">S\'applique au prochain « Créer l\'objet 3D ». Le détourage n\'est pas à refaire.</string>
+    <string name="settings_splat">Splat</string>
+    <string name="settings_gpu">Utiliser la carte graphique</string>
+    <string name="settings_gpu_hint">Bien plus rapide. Désactive si l\'appli se ferme pendant le splat.</string>
+    <string name="settings_gpu_missing">Carte graphique non prise en charge sur ce téléphone : le splat utilise le processeur.</string>
+</resources>

@@ -26,7 +26,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,12 +51,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pict2obj.R
-import com.pict2obj.capture.CaptureSettings
 import com.pict2obj.scans.ScanSummary
 import java.io.File
 
 @Composable
-fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, viewModel: HomeViewModel = viewModel()) {
+fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, onOpenSettings: () -> Unit, viewModel: HomeViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -81,6 +79,7 @@ fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, viewModel: H
         uiState = uiState,
         onNewScan = onNewScan,
         onOpenSheet = viewModel::openMarkerSheet,
+        onOpenSettings = onOpenSettings,
         onOpen = onOpenScan,
         onShare = viewModel::share,
         onDelete = viewModel::delete,
@@ -93,6 +92,7 @@ private fun HomeContent(
     uiState: HomeUiState,
     onNewScan: () -> Unit,
     onOpenSheet: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpen: (String) -> Unit,
     onShare: (ScanSummary) -> Unit,
     onDelete: (ScanSummary) -> Unit,
@@ -119,7 +119,9 @@ private fun HomeContent(
             TextButton(onClick = onOpenSheet, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.home_marker_sheet))
             }
-            HighResolutionSwitch()
+            TextButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.settings_open))
+            }
             Spacer(Modifier.height(20.dp))
             if (uiState.scans.isEmpty()) {
                 Text(stringResource(R.string.home_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -216,24 +218,4 @@ private fun openPdf(context: Context, file: File) {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(view, context.getString(R.string.home_marker_sheet)))
-}
-
-@Composable
-private fun HighResolutionSwitch() {
-    val context = LocalContext.current
-    var enabled by remember { mutableStateOf(CaptureSettings.highResolution(context)) }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.home_high_res), style = MaterialTheme.typography.bodyMedium)
-            Text(
-                stringResource(R.string.home_high_res_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = enabled, onCheckedChange = {
-            enabled = it
-            CaptureSettings.setHighResolution(context, it)
-        })
-    }
 }
