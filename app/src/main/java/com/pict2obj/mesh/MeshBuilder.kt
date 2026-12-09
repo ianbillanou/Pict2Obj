@@ -21,7 +21,16 @@ import kotlin.math.roundToInt
 /** Step 3: builds the object's textured mesh from the cut-out views, as a GLB file. */
 class MeshBuilder {
 
-    suspend fun build(scanDir: File, texture: TextureQuality = TextureQuality.Standard): File = withContext(Dispatchers.Default) {
+    /**
+     * [options]: grid, photo alignment and painting (see [NativeMesh.MeshOptions]); [splat]: a
+     * trained splat whose surface carves the shape, or null for the silhouettes alone.
+     */
+    suspend fun build(
+        scanDir: File,
+        texture: TextureQuality = TextureQuality.Standard,
+        options: NativeMesh.MeshOptions = DEFAULT_OPTIONS,
+        splat: File? = null,
+    ): File = withContext(Dispatchers.Default) {
         val meta = ScanMetadata.read(scanDir)
         val studio = requireNotNull(StudioViews.readOrNull(scanDir)) { "Cut-out views missing" }
         val framesByIndex = meta.frames.associateBy { it.index }
@@ -56,7 +65,7 @@ class MeshBuilder {
         try {
             val vertices = NativeMesh.build(
                 pixels, cameras, closeUps, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1],
-                texture.atlasSize, files.glb,
+                texture.atlasSize, options, splat?.takeIf { it.isFile }, files.glb,
             )
             check(vertices > 0) { "Mesh is empty" }
         } finally {
@@ -144,6 +153,7 @@ class MeshBuilder {
     }
 
     companion object {
+        val DEFAULT_OPTIONS = NativeMesh.MeshOptions(resolution = 192, alignPasses = 0, sharpness = 0f)
         private const val SIZE = 512
     }
 }

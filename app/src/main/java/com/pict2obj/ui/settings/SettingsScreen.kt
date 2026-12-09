@@ -1,6 +1,7 @@
 package com.pict2obj.ui.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,10 +38,13 @@ import androidx.compose.ui.unit.dp
 import com.pict2obj.R
 import com.pict2obj.capture.CaptureSettings
 import com.pict2obj.recon.BrushTrainer
+import com.pict2obj.settings.MeshGrid
+import com.pict2obj.settings.MeshShape
 import com.pict2obj.settings.ReconSettings
 import com.pict2obj.settings.TextureQuality
+import com.pict2obj.settings.TexturePainting
 
-/** App settings: capture resolution, 3D object texture, splat on the GPU. Saved as soon as changed. */
+/** App settings: capture resolution, 3D object (texture, alignment, painting, shape, grid), splat on the GPU. Saved as soon as changed. */
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -48,6 +52,10 @@ fun SettingsScreen(onBack: () -> Unit) {
     var highRes by remember { mutableStateOf(CaptureSettings.highResolution(context)) }
     var texture by remember { mutableStateOf(ReconSettings.textureQuality(context)) }
     var gpu by remember { mutableStateOf(ReconSettings.gpuSplat(context)) }
+    var align by remember { mutableStateOf(ReconSettings.alignPhotos(context)) }
+    var painting by remember { mutableStateOf(ReconSettings.painting(context)) }
+    var shape by remember { mutableStateOf(ReconSettings.shape(context)) }
+    var grid by remember { mutableStateOf(ReconSettings.grid(context)) }
     val gpuAvailable = remember { BrushTrainer.available }
 
     SettingsContent(
@@ -60,6 +68,17 @@ fun SettingsScreen(onBack: () -> Unit) {
         onTexture = {
             texture = it
             ReconSettings.setTextureQuality(context, it)
+        },
+        object3d = Object3dSettings(align, painting, shape, grid),
+        onObject3d = {
+            align = it.align
+            painting = it.painting
+            shape = it.shape
+            grid = it.grid
+            ReconSettings.setAlignPhotos(context, it.align)
+            ReconSettings.setPainting(context, it.painting)
+            ReconSettings.setShape(context, it.shape)
+            ReconSettings.setGrid(context, it.grid)
         },
         gpuAvailable = gpuAvailable,
         gpu = gpu,
@@ -78,6 +97,8 @@ private fun SettingsContent(
     onHighRes: (Boolean) -> Unit,
     texture: TextureQuality,
     onTexture: (TextureQuality) -> Unit,
+    object3d: Object3dSettings,
+    onObject3d: (Object3dSettings) -> Unit,
     gpuAvailable: Boolean,
     gpu: Boolean,
     onGpu: (Boolean) -> Unit,
@@ -104,28 +125,57 @@ private fun SettingsContent(
 
             HorizontalDivider()
             SectionTitle(stringResource(R.string.settings_object))
-            Text(stringResource(R.string.settings_texture), style = MaterialTheme.typography.bodyLarge)
-            Column(Modifier.selectableGroup()) {
-                TextureQuality.entries.forEach { quality ->
-                    val (label, hint) = when (quality) {
-                        TextureQuality.Standard -> R.string.settings_texture_standard to R.string.settings_texture_standard_hint
-                        TextureQuality.High -> R.string.settings_texture_high to R.string.settings_texture_high_hint
+            Choices(
+                title = stringResource(R.string.settings_texture),
+                options = TextureQuality.entries.map { quality ->
+                    when (quality) {
+                        TextureQuality.Standard -> Choice(R.string.settings_texture_standard, R.string.settings_texture_standard_hint)
+                        TextureQuality.High -> Choice(R.string.settings_texture_high, R.string.settings_texture_high_hint)
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(selected = texture == quality, role = Role.RadioButton, onClick = { onTexture(quality) })
-                            .padding(vertical = 6.dp),
-                    ) {
-                        RadioButton(selected = texture == quality, onClick = null)
-                        Column(Modifier.padding(start = 12.dp)) {
-                            Text(stringResource(label), style = MaterialTheme.typography.bodyMedium)
-                            Hint(stringResource(hint))
-                        }
+                },
+                selected = texture.ordinal,
+                onSelect = { onTexture(TextureQuality.entries[it]) },
+            )
+            SwitchRow(
+                title = stringResource(R.string.settings_align),
+                hint = stringResource(R.string.settings_align_hint),
+                checked = object3d.align,
+                onChange = { onObject3d(object3d.copy(align = it)) },
+            )
+            Choices(
+                title = stringResource(R.string.settings_painting),
+                options = TexturePainting.entries.map { value ->
+                    when (value) {
+                        TexturePainting.BestPhoto -> Choice(R.string.settings_painting_best, R.string.settings_painting_best_hint)
+                        TexturePainting.Blend -> Choice(R.string.settings_painting_blend, R.string.settings_painting_blend_hint)
                     }
-                }
-            }
+                },
+                selected = object3d.painting.ordinal,
+                onSelect = { onObject3d(object3d.copy(painting = TexturePainting.entries[it])) },
+            )
+            Choices(
+                title = stringResource(R.string.settings_shape),
+                options = MeshShape.entries.map { value ->
+                    when (value) {
+                        MeshShape.Hull -> Choice(R.string.settings_shape_hull, R.string.settings_shape_hull_hint)
+                        MeshShape.Splat -> Choice(R.string.settings_shape_splat, R.string.settings_shape_splat_hint)
+                    }
+                },
+                selected = object3d.shape.ordinal,
+                onSelect = { onObject3d(object3d.copy(shape = MeshShape.entries[it])) },
+            )
+            Choices(
+                title = stringResource(R.string.settings_grid),
+                options = MeshGrid.entries.map { value ->
+                    when (value) {
+                        MeshGrid.Normal -> Choice(R.string.settings_grid_normal, R.string.settings_grid_normal_hint)
+                        MeshGrid.Fine -> Choice(R.string.settings_grid_fine, R.string.settings_grid_fine_hint)
+                        MeshGrid.VeryFine -> Choice(R.string.settings_grid_very_fine, R.string.settings_grid_very_fine_hint)
+                    }
+                },
+                selected = object3d.grid.ordinal,
+                onSelect = { onObject3d(object3d.copy(grid = MeshGrid.entries[it])) },
+            )
             Hint(stringResource(R.string.settings_texture_note))
 
             HorizontalDivider()
@@ -141,6 +191,39 @@ private fun SettingsContent(
                 Hint(stringResource(R.string.settings_gpu_missing))
             }
             Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+/** The 3D object's settings, grouped so the screen passes them as one value. */
+private data class Object3dSettings(
+    val align: Boolean,
+    val painting: TexturePainting,
+    val shape: MeshShape,
+    val grid: MeshGrid,
+)
+
+private data class Choice(@StringRes val label: Int, @StringRes val hint: Int)
+
+/** A titled group of radio buttons, one per [options] entry. */
+@Composable
+private fun Choices(title: String, options: List<Choice>, selected: Int, onSelect: (Int) -> Unit) {
+    Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 8.dp))
+    Column(Modifier.selectableGroup()) {
+        options.forEachIndexed { index, choice ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectable(selected = index == selected, role = Role.RadioButton, onClick = { onSelect(index) })
+                    .padding(vertical = 6.dp),
+            ) {
+                RadioButton(selected = index == selected, onClick = null)
+                Column(Modifier.padding(start = 12.dp)) {
+                    Text(stringResource(choice.label), style = MaterialTheme.typography.bodyMedium)
+                    Hint(stringResource(choice.hint))
+                }
+            }
         }
     }
 }

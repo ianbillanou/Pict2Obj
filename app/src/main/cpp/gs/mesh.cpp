@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
+#include <string>
 #include <thread>
 #include <unordered_map>
 
@@ -58,7 +60,109 @@ void computeNormals(Mesh& m) {
     for (auto& n : m.normal) n = normalize(n);
 }
 
+// Depth of the nearest splat surface per pixel (discs around each Gaussian centre); +inf = no data.
+std::vector<float> surfaceDepth(const SurfacePoints& sp, const Camera& cam, int size) {
+    std::vector<float> depth(static_cast<size_t>(size) * size, std::numeric_limits<float>::infinity());
+    if (cam.width <= 0) return depth;
+    const float s = static_cast<float>(size) / cam.width;
+    const float focal = std::sqrt(std::fabs(cam.A[0] * cam.A[4] - cam.A[1] * cam.A[3])) * s;
+    for (size_t g = 0; g < sp.center.size(); ++g) {
+        float u, v, z;
+        if (!projectPoint(cam, sp.center[g], u, v, z) || !std::isfinite(u) || !std::isfinite(v)) continue;
+        u *= s;
+        v *= s;
+        const float r = std::min(4.f, std::max(0.75f, focal * sp.radius[g] / z));
+        const int x0 = std::max(0, static_cast<int>(std::floor(u - r))), x1 = std::min(size - 1, static_cast<int>(std::ceil(u + r)));
+        const int y0 = std::max(0, static_cast<int>(std::floor(v - r))), y1 = std::min(size - 1, static_cast<int>(std::ceil(v + r)));
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) {
+                const float dx = x + 0.5f - u, dy = y + 0.5f - v;
+                if (dx * dx + dy * dy > r * r) continue;
+                float& d = depth[static_cast<size_t>(y) * size + x];
+                if (z < d) d = z;
+            }
+    }
+    return depth;
+}
+
+void carveBySurface(std::vector<float>& field, int N, Vec3 origin, float cell, const std::vector<View>& views,
+                    const SurfacePoints& sp, int threads) {
+    const int size = 256;
+    std::vector<std::vector<float>> depths(views.size());
+    parallelFor(static_cast<int>(views.size()), threads, 1, [&](int vi, int) {
+        depths[vi] = surfaceDepth(sp, views[vi].cam, size);
+    });
+    const float margin = 2.5f * cell + 0.002f;
+    std::vector<float> carved = field;
+    parallelFor(N * N * N, threads, 512, [&](int idx, int) {
+        if (field[idx] <= 0.5f) return;
+        const int i = idx % N, j = (idx / N) % N, k = idx / (N * N);
+        const Vec3 q{origin.x + i * cell, origin.y + j * cell, origin.z + k * cell};
+        int free = 0, observed = 0;
+        for (size_t vi = 0; vi < views.size(); ++vi) {
+            const Camera& cam = views[vi].cam;
+            float u, w, z;
+            if (cam.width <= 0 || !projectPoint(cam, q, u, w, z) || !std::isfinite(u) || !std::isfinite(w)) continue;
+            const float s = static_cast<float>(size) / cam.width;
+            const int x = static_cast<int>(u * s), y = static_cast<int>(w * s);
+            if (x < 0 || y < 0 || x >= size || y >= size) continue;
+            const float d = depths[vi][static_cast<size_t>(y) * size + x];
+            if (!std::isfinite(d)) continue;
+            ++observed;
+            if (z < d - margin) ++free;
+        }
+        // Several views agree that the surface is behind this point: it is empty space.
+        if (free >= 3 && free * 2 >= observed) carved[idx] = 0.f;
+    });
+    field.swap(carved);
+}
+
 }  // namespace
+
+SurfacePoints readSplatSurface(const std::string& path, float minOpacity) {
+    SurfacePoints out;
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return out;
+    char line[512];
+    long count = -1;
+    std::vector<std::string> props;
+    bool binary = false, ok = false;
+    while (std::fgets(line, sizeof(line), f)) {
+        std::string l(line);
+        while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+        if (l.rfind("format binary_little_endian", 0) == 0) binary = true;
+        else if (l.rfind("element vertex ", 0) == 0) count = std::atol(l.c_str() + 15);
+        else if (l.rfind("element ", 0) == 0) break;  // only a file holding just the vertex element is read
+        else if (l.rfind("property float ", 0) == 0) props.push_back(l.substr(15));
+        else if (l.rfind("property ", 0) == 0) break;  // unexpected type: give up
+        else if (l == "end_header") { ok = true; break; }
+    }
+    auto find = [&](const char* name) {
+        for (size_t i = 0; i < props.size(); ++i)
+            if (props[i] == name) return static_cast<int>(i);
+        return -1;
+    };
+    const int ix = find("x"), iy = find("y"), iz = find("z"), io = find("opacity");
+    const int is0 = find("scale_0"), is1 = find("scale_1"), is2 = find("scale_2");
+    if (!ok || !binary || count <= 0 || count > 20000000 || ix < 0 || iy < 0 || iz < 0 || io < 0 || is0 < 0 || is1 < 0 || is2 < 0) {
+        std::fclose(f);
+        return out;
+    }
+    std::vector<float> row(props.size());
+    for (long n = 0; n < count; ++n) {
+        if (std::fread(row.data(), sizeof(float), row.size(), f) != row.size()) break;
+        const float opacity = 1.f / (1.f + std::exp(-row[io]));
+        if (!(opacity >= minOpacity)) continue;  // also drops NaN
+        const float r = 2.f * std::exp(std::max({row[is0], row[is1], row[is2]}));
+        const Vec3 c{row[ix], row[iy], row[iz]};
+        if (!std::isfinite(r) || !std::isfinite(c.x) || !std::isfinite(c.y) || !std::isfinite(c.z)) continue;
+        out.center.push_back(c);
+        out.radius.push_back(std::min(r, 0.01f));
+    }
+    std::fclose(f);
+    return out;
+}
+
 
 Mesh buildMesh(const std::vector<View>& views, const MeshParams& p, int threads) {
     const int N = p.resolution;
@@ -92,6 +196,10 @@ Mesh buildMesh(const std::vector<View>& views, const MeshParams& p, int threads)
         std::nth_element(values, values + kth, values + count);
         field[idx] = values[kth];
     });
+
+    // 1b. Optional carving by the splat surface: a voxel is free space when, in enough views,
+    // the splat's nearest surface along the pixel's ray lies clearly behind it.
+    if (p.surface && !p.surface->center.empty() && !views.empty()) carveBySurface(field, N, origin, cell, views, *p.surface, threads);
 
     // 2. Surface nets: one vertex per cell crossing the 0.5 level, one quad per crossing edge.
     Mesh m;

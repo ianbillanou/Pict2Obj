@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #include "meshutil.h"
 
@@ -24,13 +25,158 @@ constexpr float kMinFacing = 0.15f;
 constexpr float kMinAlpha = 0.6f; // edge pixels mix in the white background
 }  // namespace
 
-Texturer::Texturer(const Mesh& mesh, int maxAtlas, int threads) : mesh_(mesh), threads_(threads) {
+View reduceView(const View& v, int maxSide) {
+    const int W = v.cam.width, H = v.cam.height;
+    int f = 1;
+    while (maxSide > 0 && std::max(W, H) / f > maxSide && f < 16) f *= 2;
+    if (f == 1 || W < f || H < f) return v;
+    View out;
+    out.cam = v.cam;
+    const int w = W / f, h = H / f;
+    out.cam.width = w;
+    out.cam.height = h;
+    // Pixel centres: new = (old + 0.5) / f - 0.5.
+    const float s = 1.f / f;
+    for (int k = 0; k < 6; ++k) out.cam.A[k] = v.cam.A[k] * s;
+    out.cam.A[2] += 0.5f * s - 0.5f;
+    out.cam.A[5] += 0.5f * s - 0.5f;
+    out.rgb.assign(static_cast<size_t>(w) * h * 3, 0);
+    out.alpha.assign(static_cast<size_t>(w) * h, 0);
+    const float norm = 1.f / (f * f);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            float acc[4] = {0, 0, 0, 0};
+            for (int dy = 0; dy < f; ++dy)
+                for (int dx = 0; dx < f; ++dx) {
+                    const size_t i = static_cast<size_t>(y * f + dy) * W + (x * f + dx);
+                    for (int c = 0; c < 3; ++c) acc[c] += v.rgb[i * 3 + c];
+                    acc[3] += v.alpha[i];
+                }
+            const size_t o = static_cast<size_t>(y) * w + x;
+            for (int c = 0; c < 3; ++c) out.rgb[o * 3 + c] = static_cast<uint8_t>(acc[c] * norm + 0.5f);
+            out.alpha[o] = static_cast<uint8_t>(acc[3] * norm + 0.5f);
+        }
+    return out;
+}
+
+std::vector<std::pair<float, float>> alignViews(const Mesh& mesh, const std::vector<View>& views, int iterations, int threads) {
+    const int nv = static_cast<int>(views.size());
+    std::vector<std::pair<float, float>> shift(nv, {0.f, 0.f});
+    const size_t tris = mesh.index.size() / 3;
+    if (nv < 2 || tris == 0 || iterations <= 0) return shift;
+
+    // Surface samples: centroid of every triangle (stride keeps the cost bounded).
+    const size_t stride = std::max<size_t>(1, tris / 60000);
+    std::vector<Vec3> point, normal;
+    for (size_t t = 0; t < tris; t += stride) {
+        const Vec3& a = mesh.position[mesh.index[t * 3]];
+        const Vec3& b = mesh.position[mesh.index[t * 3 + 1]];
+        const Vec3& c = mesh.position[mesh.index[t * 3 + 2]];
+        const Vec3 n = cross(sub(b, a), sub(c, a));
+        if (dot(n, n) <= 0.f) continue;
+        point.push_back(mul(add(add(a, b), c), 1.f / 3));
+        normal.push_back(normalize(n));
+    }
+    const int np = static_cast<int>(point.size());
+    if (np == 0) return shift;
+
+    // Which samples each view sees (in front, facing it, not hidden, inside its mask), and how well.
+    struct Seen { int point; float u, v, weight; };
+    std::vector<std::vector<Seen>> seen(nv);
+    parallelFor(nv, threads, 1, [&](int vi, int) {
+        const View& v = views[vi];
+        if (v.cam.width < 8 || v.cam.height < 8) return;
+        const int depthSize = std::max(64, std::min(512, v.cam.width / 2));
+        const std::vector<float> depth = depthMap(mesh, v.cam, depthSize);
+        const float ds = static_cast<float>(depthSize) / v.cam.width;
+        const Vec3 eye = cameraCenter(v.cam);
+        for (int p = 0; p < np; ++p) {
+            const float facing = dot(normal[p], normalize(sub(eye, point[p])));
+            if (facing < 0.3f) continue;
+            float u, w, z;
+            if (!projectPoint(v.cam, point[p], u, w, z) || !std::isfinite(u) || !std::isfinite(w)) continue;
+            if (u < 2 || w < 2 || u > v.cam.width - 3 || w > v.cam.height - 3) continue;
+            const int dx = std::min(depthSize - 1, static_cast<int>(u * ds));
+            const int dy = std::min(depthSize - 1, static_cast<int>(w * ds));
+            if (z > depth[dy * depthSize + dx] + 0.004f + 0.01f * z) continue;
+            if (sampleAlpha(v, u, w) < 0.9f) continue;
+            const float f2 = facing * facing;
+            seen[vi].push_back({p, u, w, f2 * f2});
+        }
+    });
+
+    std::vector<float> sum(static_cast<size_t>(np) * 3), weight(np);
+    for (int it = 0; it < iterations; ++it) {
+        // Consensus colour of every sample with the current shifts.
+        std::fill(sum.begin(), sum.end(), 0.f);
+        std::fill(weight.begin(), weight.end(), 0.f);
+        for (int vi = 0; vi < nv; ++vi)
+            for (const Seen& s : seen[vi]) {
+                float rgb[3];
+                sampleColor(views[vi], s.u + shift[vi].first, s.v + shift[vi].second, rgb);
+                for (int c = 0; c < 3; ++c) sum[s.point * 3 + c] += s.weight * rgb[c];
+                weight[s.point] += s.weight;
+            }
+        // Each view: the shift that best matches the others (its own colour left out of the consensus).
+        const float range = it == 0 ? 12.f : 3.f;
+        const float step = it == 0 ? 1.f : 0.5f;
+        std::vector<std::pair<float, float>> next = shift;
+        parallelFor(nv, threads, 1, [&](int vi, int) {
+            const View& v = views[vi];
+            struct Target { float u, v, rgb[3], w; };
+            std::vector<Target> targets;
+            targets.reserve(seen[vi].size());
+            const float sx = shift[vi].first, sy = shift[vi].second;
+            for (const Seen& s : seen[vi]) {
+                const float others = weight[s.point] - s.weight;
+                if (others <= 1e-6f) continue;
+                float own[3];
+                sampleColor(v, s.u + sx, s.v + sy, own);
+                Target t{s.u, s.v, {0, 0, 0}, s.weight};
+                for (int c = 0; c < 3; ++c) t.rgb[c] = (sum[s.point * 3 + c] - s.weight * own[c]) / others;
+                targets.push_back(t);
+            }
+            if (targets.size() < 200) return;  // too little overlap to trust a shift
+            auto cost = [&](float dx, float dy) {
+                double e = 0, w = 0;
+                for (const Target& t : targets) {
+                    const float u = t.u + dx, y = t.v + dy;
+                    if (u < 0 || y < 0 || u > v.cam.width - 1.001f || y > v.cam.height - 1.001f) continue;
+                    float rgb[3];
+                    sampleColor(v, u, y, rgb);
+                    e += t.w * (std::fabs(rgb[0] - t.rgb[0]) + std::fabs(rgb[1] - t.rgb[1]) + std::fabs(rgb[2] - t.rgb[2]));
+                    w += t.w;
+                }
+                if (w <= 0) return 1e30;
+                return e / w + 0.02 * (dx * dx + dy * dy);  // small pull towards no shift
+            };
+            float bx = sx, by = sy;
+            double best = cost(bx, by);
+            for (float dy = -range; dy <= range + 1e-3f; dy += step)
+                for (float dx = -range; dx <= range + 1e-3f; dx += step) {
+                    const double c = cost(sx + dx, sy + dy);
+                    if (c < best) {
+                        best = c;
+                        bx = sx + dx;
+                        by = sy + dy;
+                    }
+                }
+            next[vi] = {bx, by};
+        });
+        shift.swap(next);
+    }
+    return shift;
+}
+
+Texturer::Texturer(const Mesh& mesh, int maxAtlas, int threads, float sharpness)
+    : mesh_(mesh), threads_(threads), sharpness_(sharpness) {
     const size_t tris = mesh.index.size() / 3;
     const int cells = static_cast<int>((tris + 1) / 2);
     cellsPerRow_ = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(cells)))));
     cell_ = std::max(4, std::min(64, maxAtlas / cellsPerRow_));
     atlas_ = cellsPerRow_ * cell_;
     sum_.assign(static_cast<size_t>(atlas_) * atlas_ * 4, 0.f);
+    bestScore_.assign(tris, -std::numeric_limits<float>::infinity());
     faceNormal_.resize(tris);
     for (size_t t = 0; t < tris; ++t) {
         const Vec3& a = mesh.position[mesh.index[t * 3]];
@@ -60,6 +206,7 @@ void Texturer::corner(size_t t, int i, float& x, float& y) const {
 }
 
 void Texturer::addView(const View& v) {
+    if (v.cam.width < 4 || v.cam.height < 4 || v.rgb.empty()) return;
     const int depthSize = std::max(64, v.cam.width / 2);
     const std::vector<float> depth = depthMap(mesh_, v.cam, depthSize);
     const float depthScale = static_cast<float>(depthSize) / v.cam.width;
@@ -73,9 +220,40 @@ void Texturer::addView(const View& v) {
             if (t >= tris) break;
             const uint32_t* idx = &mesh_.index[t * 3];
             const Vec3 centroid = mul(add(add(mesh_.position[idx[0]], mesh_.position[idx[1]]), mesh_.position[idx[2]]), 1.f / 3);
-            if (dot(faceNormal_[t], normalize(sub(eye, centroid))) < kMinFacing) continue;
+            const float centreFacing = dot(faceNormal_[t], normalize(sub(eye, centroid)));
+            if (centreFacing < kMinFacing) continue;
             float ax[3], ay[3];
             for (int i = 0; i < 3; ++i) corner(t, i, ax[i], ay[i]);
+            // Best-photo mode: every texel of the triangle gets the same weight, a soft max of
+            // how frontal the photo is, so photos are not blended into a blur. (Favouring the
+            // closest photos too was tried: worse, their small pose errors show more.)
+            float triangleWeight = 1.f;
+            if (sharpness_ > 0.f) {
+                // Only a photo that really shows the triangle's centre may become its best one.
+                float cu, cw, cz;
+                if (!projectPoint(v.cam, centroid, cu, cw, cz) || !std::isfinite(cu) || !std::isfinite(cw)) continue;
+                if (cu < 1 || cw < 1 || cu > v.cam.width - 2 || cw > v.cam.height - 2) continue;
+                const int cdx = std::min(depthSize - 1, static_cast<int>(cu * depthScale));
+                const int cdy = std::min(depthSize - 1, static_cast<int>(cw * depthScale));
+                if (cz > depth[cdy * depthSize + cdx] + 0.004f + 0.01f * cz) continue;
+                if (sampleAlpha(v, cu, cw) < kMinAlpha) continue;
+                const float score = 6.f * std::log(centreFacing);  // centreFacing >= kMinFacing > 0
+                if (!std::isfinite(score)) continue;
+                float& best = bestScore_[t];
+                if (score > best) {
+                    const float rescale = std::isfinite(best) ? std::exp(sharpness_ * (best - score)) : 0.f;
+                    for (int y = 0; y < cell_; ++y)
+                        for (int x = 0; x < cell_; ++x) {
+                            const bool lowerSide = x + y + 1 < cell_;
+                            if (lowerSide != (half == 0) && !(half == 0 && t + 1 >= tris)) continue;
+                            float* s = &sum_[(static_cast<size_t>(y0 + y) * atlas_ + x0 + x) * 4];
+                            for (int k = 0; k < 4; ++k) s[k] *= rescale;
+                        }
+                    best = score;
+                }
+                triangleWeight = std::exp(sharpness_ * (score - best));
+                if (triangleWeight < 1e-4f) continue;
+            }
             const float area = (ax[1] - ax[0]) * (ay[2] - ay[0]) - (ax[2] - ax[0]) * (ay[1] - ay[0]);
             for (int y = 0; y < cell_; ++y)
                 for (int x = 0; x < cell_; ++x) {
@@ -93,7 +271,7 @@ void Texturer::addView(const View& v) {
                     const float facing = dot(n, normalize(sub(eye, p)));
                     if (facing < kMinFacing) continue;
                     float u, w, z;
-                    if (!projectPoint(v.cam, p, u, w, z)) continue;
+                    if (!projectPoint(v.cam, p, u, w, z) || !std::isfinite(u) || !std::isfinite(w)) continue;
                     if (u < 1 || w < 1 || u > v.cam.width - 2 || w > v.cam.height - 2) continue;
                     const int dx = std::min(depthSize - 1, static_cast<int>(u * depthScale));
                     const int dy = std::min(depthSize - 1, static_cast<int>(w * depthScale));
@@ -101,9 +279,12 @@ void Texturer::addView(const View& v) {
                     if (sampleAlpha(v, u, w) < kMinAlpha) continue;
                     float rgb[3];
                     sampleColor(v, u, w, rgb);
-                    float weight = facing * facing;
-                    weight *= weight;
-                    weight *= facing * facing;  // facing^6: favour the most frontal photos
+                    float weight = triangleWeight;
+                    if (sharpness_ <= 0.f) {
+                        weight = facing * facing;
+                        weight *= weight;
+                        weight *= facing * facing;  // facing^6: favour the most frontal photos
+                    }
                     float* s = &sum_[(static_cast<size_t>(y0 + y) * atlas_ + x0 + x) * 4];
                     s[0] += weight * rgb[0];
                     s[1] += weight * rgb[1];

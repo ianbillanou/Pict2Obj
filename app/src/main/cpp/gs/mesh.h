@@ -17,13 +17,25 @@ struct Mesh {
     std::vector<uint32_t> index;  // triangles
 };
 
+// Surface points of a trained splat (opaque Gaussians): centre and footprint radius, world units.
+struct SurfacePoints {
+    std::vector<Vec3> center;
+    std::vector<float> radius;
+};
+
 struct MeshParams {
     Vec3 center;          // object centre (world)
     float radius;         // object radius (world)
     float floorY;         // support plane height: nothing below it
     int resolution = 128; // voxels along each axis
     float agreement = 0.85f;  // fraction of views that must see a point inside the silhouette
+    // Optional: carve the hull where the splat's surface shows free space in front of it
+    // (hollows and concave parts a silhouette cannot see). Null = plain visual hull.
+    const SurfacePoints* surface = nullptr;
 };
+
+// Reads the opaque Gaussians of a splat .ply (Brush / 3DGS layout). Empty on failure.
+SurfacePoints readSplatSurface(const std::string& path, float minOpacity);
 
 Mesh buildMesh(const std::vector<View>& views, const MeshParams& params, int threads);
 
