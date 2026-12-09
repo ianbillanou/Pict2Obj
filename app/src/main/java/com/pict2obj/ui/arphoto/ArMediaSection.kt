@@ -71,7 +71,14 @@ fun ArMediaSection(scanId: String, onOpenAr: () -> Unit, modifier: Modifier = Mo
         Button(onClick = onOpenAr, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             Text(stringResource(R.string.ar_open))
         }
-        if (mediaItems.isNotEmpty()) {
+        if (mediaItems.isEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                stringResource(R.string.ar_media_empty),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.ar_media_title), style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(4.dp))

@@ -40,7 +40,9 @@ class VideoRecorder private constructor(
         }
         try {
             draw()
-            EGLExt.eglPresentationTimeANDROID(display, surface, System.nanoTime() - startNs)
+            // Absolute monotonic time: the encoder drops frames stamped before the recording started
+            // (a relative time starting at 0 made every frame "too old", and the video was empty).
+            EGLExt.eglPresentationTimeANDROID(display, surface, System.nanoTime())
             EGL14.eglSwapBuffers(display, surface)
             frames++
         } finally {
