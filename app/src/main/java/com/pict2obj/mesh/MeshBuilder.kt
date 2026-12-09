@@ -20,18 +20,24 @@ class MeshBuilder {
         val dir = StudioViews.directory(scanDir)
         val pixels = mutableListOf<IntArray>()
         val cameras = mutableListOf<SplatCamera>()
+        val textureViews = mutableListOf<NativeMesh.TextureView>()
         studio.views.forEach { view ->
             ensureActive()
             val frame = framesByIndex[view.frameIndex] ?: return@forEach
-            val argb = loadView(File(dir, view.image), File(dir, view.mask)) ?: return@forEach
+            val image = File(dir, view.image)
+            val mask = File(dir, view.mask)
+            val argb = loadView(image, mask) ?: return@forEach
             pixels += argb
             cameras += SplatCamera.forStudioView(frame, view, studio.size, SIZE)
+            textureViews += NativeMesh.TextureView(
+                image, mask, SplatCamera.forStudioView(frame, view, studio.size, studio.size),
+            )
         }
         check(pixels.size >= 3) { "Not enough views" }
         val files = MeshFiles.of(scanDir)
         files.directory.mkdirs()
         val vertices = NativeMesh.build(
-            pixels, cameras, SIZE, studio.objectCenter, studio.objectRadius, meta.boxBase[1], files.glb,
+            pixels, cameras, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1], files.glb,
         )
         check(vertices > 0) { "Mesh is empty" }
         files.glb
