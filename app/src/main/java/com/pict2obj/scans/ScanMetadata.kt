@@ -54,9 +54,13 @@ data class ScanMetadata(
                 height = boxJson.getDouble("height").toFloat(),
                 yawDeg = boxJson.getDouble("yaw_deg").toFloat(),
             )
+            // With the printed marker sheet, poses come from it (no drift). Photos where the
+            // sheet was not seen keep a drifting ARCore pose: leave them out of the reconstruction.
+            val sheetUsed = root.getJSONObject("pict2obj").optJSONObject("sheet")?.optBoolean("used") == true
             val framesJson = root.getJSONArray("frames")
-            val frames = (0 until framesJson.length()).map { i ->
+            val frames = (0 until framesJson.length()).mapNotNull { i ->
                 val f = framesJson.getJSONObject(i)
+                if (sheetUsed && f.optString("pose_source") == "arcore") return@mapNotNull null
                 val rows = f.getJSONArray("transform_matrix")
                 val matrix = FloatArray(16) { k -> rows.getJSONArray(k / 4).getDouble(k % 4).toFloat() }
                 ScanFrame(
