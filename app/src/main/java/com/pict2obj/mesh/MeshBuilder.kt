@@ -2,18 +2,26 @@ package com.pict2obj.mesh
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
 import com.pict2obj.recon.SplatCamera
+import com.pict2obj.scans.ScanFrame
 import com.pict2obj.scans.ScanMetadata
+import com.pict2obj.settings.TextureQuality
+import com.pict2obj.studio.StudioView
 import com.pict2obj.studio.StudioViews
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
 /** Step 3: builds the object's textured mesh from the cut-out views, as a GLB file. */
 class MeshBuilder {
 
-    suspend fun build(scanDir: File): File = withContext(Dispatchers.Default) {
+    suspend fun build(scanDir: File, texture: TextureQuality = TextureQuality.Standard): File = withContext(Dispatchers.Default) {
         val meta = ScanMetadata.read(scanDir)
         val studio = requireNotNull(StudioViews.readOrNull(scanDir)) { "Cut-out views missing" }
         val framesByIndex = meta.frames.associateBy { it.index }
@@ -22,6 +30,10 @@ class MeshBuilder {
         val cameras = mutableListOf<SplatCamera>()
         val closeUps = mutableListOf<Boolean>()
         val textureViews = mutableListOf<NativeMesh.TextureView>()
+        val files = MeshFiles.of(scanDir)
+        files.directory.mkdirs()
+        val sharpDir = File(files.directory, "texture_views")
+        sharpDir.deleteRecursively()
         studio.views.forEach { view ->
             ensureActive()
             val frame = framesByIndex[view.frameIndex] ?: return@forEach
@@ -31,18 +43,89 @@ class MeshBuilder {
             pixels += argb
             cameras += SplatCamera.forStudioView(frame, view, studio.size, SIZE)
             closeUps += view.closeUp
-            textureViews += NativeMesh.TextureView(
+            val sharp = if (texture.viewSize > studio.size) {
+                sharpView(frame, view, studio.size, texture.viewSize, image, mask, sharpDir)
+            } else {
+                null
+            }
+            textureViews += sharp ?: NativeMesh.TextureView(
                 image, mask, SplatCamera.forStudioView(frame, view, studio.size, studio.size),
             )
         }
         check(pixels.size >= 3) { "Not enough views" }
-        val files = MeshFiles.of(scanDir)
-        files.directory.mkdirs()
-        val vertices = NativeMesh.build(
-            pixels, cameras, closeUps, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1], files.glb,
-        )
-        check(vertices > 0) { "Mesh is empty" }
+        try {
+            val vertices = NativeMesh.build(
+                pixels, cameras, closeUps, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1],
+                texture.atlasSize, files.glb,
+            )
+            check(vertices > 0) { "Mesh is empty" }
+        } finally {
+            sharpDir.deleteRecursively()
+        }
         files.glb
+    }
+
+    /**
+     * Redraws a cut-out view at [size] px straight from the original photo (the stored view is
+     * only [viewSize] px), with its mask scaled up, so the texture gets the photo's full detail.
+     */
+    private fun sharpView(
+        frame: ScanFrame,
+        view: StudioView,
+        viewSize: Int,
+        size: Int,
+        image: File,
+        mask: File,
+        dir: File,
+    ): NativeMesh.TextureView? {
+        val k = size.toFloat() / viewSize
+        val matrix = Matrix().apply {
+            setValues(view.photoToView)
+            postScale(k, k)
+        }
+        // Decode the photo at no less than the view's resolution.
+        val viewScale = matrix.mapRadius(1f)
+        var sample = 1
+        while (viewScale * sample * 2 <= 1f && sample < 8) sample *= 2
+        val photo = BitmapFactory.decodeFile(frame.image.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return null
+        val alphaSmall = BitmapFactory.decodeFile(mask.path) ?: run {
+            photo.recycle()
+            return null
+        }
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        Canvas(out).apply {
+            drawColor(Color.WHITE)
+            val scale = frame.width.toFloat() / photo.width
+            drawBitmap(photo, Matrix(matrix).apply { preScale(scale, scale) }, Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+        photo.recycle()
+        val alpha = Bitmap.createScaledBitmap(alphaSmall, size, size, true)
+        if (alpha !== alphaSmall) alphaSmall.recycle()
+        val pixels = IntArray(size * size)
+        val maskPixels = IntArray(size * size)
+        out.getPixels(pixels, 0, size, 0, 0, size, size)
+        alpha.getPixels(maskPixels, 0, size, 0, 0, size, size)
+        alpha.recycle()
+        // Same look as the stored views: the photo blended onto white by the mask.
+        for (i in pixels.indices) {
+            val a = (maskPixels[i] ushr 24) / 255f
+            val p = pixels[i]
+            val r = ((p shr 16 and 0xFF) * a + 255 * (1 - a)).roundToInt()
+            val g = ((p shr 8 and 0xFF) * a + 255 * (1 - a)).roundToInt()
+            val b = ((p and 0xFF) * a + 255 * (1 - a)).roundToInt()
+            pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            maskPixels[i] = maskPixels[i] and 0xFF000000.toInt()
+        }
+        dir.mkdirs()
+        val imageFile = File(dir, image.nameWithoutExtension + ".jpg")
+        val maskFile = File(dir, mask.nameWithoutExtension + ".png")
+        out.setPixels(pixels, 0, size, 0, 0, size, size)
+        imageFile.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        out.setPixels(maskPixels, 0, size, 0, 0, size, size)
+        maskFile.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        out.recycle()
+        return NativeMesh.TextureView(imageFile, maskFile, SplatCamera.forStudioView(frame, view, viewSize, size))
     }
 
     private fun loadView(image: File, mask: File): IntArray? {

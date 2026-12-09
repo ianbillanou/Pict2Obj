@@ -16,6 +16,7 @@ import android.os.Message
 import android.os.Messenger
 import android.util.Log
 import com.pict2obj.scans.ScanMetadata
+import com.pict2obj.settings.ReconSettings
 import com.pict2obj.studio.StudioViews
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -290,7 +291,12 @@ class BrushTrainer(context: Context) {
          * during a previous GPU training.
          */
         fun usable(context: Context): Boolean =
-            available && prefs(context).getLong(KEY_ATTEMPT, -1L) != versionCode(context)
+            available && ReconSettings.gpuSplat(context) && prefs(context).getLong(KEY_ATTEMPT, -1L) != versionCode(context)
+
+        /** Lets the GPU be tried again after it was turned off by a stop during training. */
+        fun allowAgain(context: Context) {
+            prefs(context).edit().remove(KEY_ATTEMPT).apply()
+        }
 
         private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 

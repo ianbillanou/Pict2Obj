@@ -28,7 +28,7 @@ Texturer::Texturer(const Mesh& mesh, int maxAtlas, int threads) : mesh_(mesh), t
     const size_t tris = mesh.index.size() / 3;
     const int cells = static_cast<int>((tris + 1) / 2);
     cellsPerRow_ = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<double>(cells)))));
-    cell_ = std::max(4, std::min(16, maxAtlas / cellsPerRow_));
+    cell_ = std::max(4, std::min(64, maxAtlas / cellsPerRow_));
     atlas_ = cellsPerRow_ * cell_;
     sum_.assign(static_cast<size_t>(atlas_) * atlas_ * 4, 0.f);
     faceNormal_.resize(tris);

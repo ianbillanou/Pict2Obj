@@ -14,6 +14,7 @@ import com.pict2obj.ui.arphoto.ArPhotoScreen
 import com.pict2obj.ui.capture.CaptureScreen
 import com.pict2obj.ui.home.HomeScreen
 import com.pict2obj.ui.scan.ScanScreen
+import com.pict2obj.ui.settings.SettingsScreen
 import com.pict2obj.ui.theme.Pict2ObjTheme
 
 class MainActivity : ComponentActivity() {
@@ -28,7 +29,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Home, Capture, Scan, ArPhoto }
+private enum class Screen { Home, Capture, Scan, ArPhoto, Settings }
 
 @Composable
 private fun Pict2ObjApp() {
@@ -37,12 +38,14 @@ private fun Pict2ObjApp() {
     when (screen) {
         Screen.Home -> HomeScreen(
             onNewScan = { screen = Screen.Capture },
+            onOpenSettings = { screen = Screen.Settings },
             onOpenScan = { id ->
                 openScanId = id
                 screen = Screen.Scan
             },
         )
         Screen.Capture -> CaptureScreen(onExit = { screen = Screen.Home })
+        Screen.Settings -> SettingsScreen(onBack = { screen = Screen.Home })
         Screen.Scan -> {
             val id = openScanId
             if (id != null) {

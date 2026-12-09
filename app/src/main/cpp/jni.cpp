@@ -14,7 +14,6 @@
 namespace {
 
 constexpr int kMeshResolution = 192;  // voxels across the object
-constexpr int kAtlasSize = 2048;      // texture atlas side (pixels)
 constexpr int kJpegQuality = 90;
 
 struct Handle {
@@ -137,7 +136,7 @@ JNIEXPORT void JNICALL Java_com_pict2obj_recon_NativeSplat_nativeRelease(JNIEnv*
 // params: object centre xyz, radius, floor height, then one close-up flag per view.
 JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params,
-    jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jstring glbPath) {
+    jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jint atlasSize, jstring glbPath) {
     const int count = env->GetArrayLength(pixels);
     std::vector<float> cams(count * 18);
     env->GetFloatArrayRegion(cameras, 0, count * 18, cams.data());
@@ -181,7 +180,7 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     if (texCount > 0) {
         std::vector<float> tc(texCount * 18);
         env->GetFloatArrayRegion(texCameras, 0, texCount * 18, tc.data());
-        gs::Texturer texturer(mesh, kAtlasSize, 0);
+        gs::Texturer texturer(mesh, atlasSize, 0);
         int used = 0;
         for (int v = 0; v < texCount; ++v) {
             auto image = static_cast<jstring>(env->GetObjectArrayElement(texImages, v));

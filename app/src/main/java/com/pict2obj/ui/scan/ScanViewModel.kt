@@ -12,6 +12,7 @@ import com.pict2obj.mesh.MeshBuilder
 import com.pict2obj.mesh.MeshFiles
 import com.pict2obj.recon.NativeSplat
 import com.pict2obj.recon.BrushTrainer
+import com.pict2obj.settings.ReconSettings
 import com.pict2obj.scans.DebugReport
 import com.pict2obj.recon.Reconstructor
 import com.pict2obj.recon.SplatQuality
@@ -89,7 +90,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
         viewModelScope.launch(Dispatchers.Default) {
             if (BrushTrainer.usable(getApplication())) {
                 _uiState.update { it.copy(splatQuality = SplatQuality.Normal) }
-            } else if (BrushTrainer.available) {
+            } else if (BrushTrainer.available && ReconSettings.gpuSplat(getApplication())) {
                 DebugReport.event(scanDir, "Splat GPU: turned off, the app stopped during an earlier GPU training")
             }
         }
@@ -168,7 +169,9 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
             try {
                 val started = System.currentTimeMillis()
                 DebugReport.event(scanDir, "3D object: start")
-                val glb = MeshBuilder().build(scanDir)
+                val texture = ReconSettings.textureQuality(getApplication())
+                DebugReport.event(scanDir, "3D object: texture $texture")
+                val glb = MeshBuilder().build(scanDir, texture)
                 DebugReport.event(scanDir, "3D object: done in ${System.currentTimeMillis() - started} ms, ${glb.length() / 1024} KB")
                 _uiState.update { it.copy(mesh = MeshState.Ready(glb)) }
             } catch (e: CancellationException) {
