@@ -1,6 +1,7 @@
 package com.pict2obj.capture
 
 import android.app.Activity
+import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -45,9 +46,17 @@ import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
+import java.util.EnumSet
 
 enum class CapturePhase { Placing, Capturing, Finished }
+
+/** Overview: one walk-around with the whole object in frame. Close: detail photos of the surface. */
+enum class CapturePass { Overview, Close }
+
+enum class DistanceStatus { TooClose, Good, TooFar }
 
 enum class EngineError { DeviceNotSupported, ArCoreDeclined, CameraUnavailable, Unknown }
 
@@ -69,6 +78,14 @@ data class CaptureEngineState(
     val currentSector: Int? = null,
     /** Camera azimuth around the object, rounded to [AZIMUTH_STEP_DEG] to limit UI updates. */
     val cameraAzimuthDeg: Float = 0f,
+    val pass: CapturePass = CapturePass.Overview,
+    val distanceStatus: DistanceStatus? = null,
+    /** Current camera-to-object-centre distance, in centimetres. */
+    val distanceCm: Int = 0,
+    val goodDistanceCm: IntRange = 0..0,
+    /** 0..1 share of the box surface photographed close up from enough directions. */
+    val surfaceProgress: Float = 0f,
+    val highResolution: Boolean = false,
 )
 
 const val AZIMUTH_STEP_DEG = 5f
@@ -82,7 +99,11 @@ sealed interface CaptureEvent {
  * Owns the ARCore session and renders the AR view. The ARCore/GL work runs on the
  * GLSurfaceView render thread; JPEG encoding and quality checks run on [io].
  */
-class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Renderer {
+class CaptureEngine(
+    private val repository: ScanRepository,
+    context: Context,
+    private val wantHighResolution: Boolean,
+) : GLSurfaceView.Renderer {
     private val _state = MutableStateFlow(CaptureEngineState())
     val state: StateFlow<CaptureEngineState> = _state.asStateFlow()
 
@@ -90,6 +111,11 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     val events = _events.receiveAsFlow()
 
     private var session: Session? = null
+    private val highRes = HighResCamera(context.applicationContext).apply {
+        onError = { Log.e(TAG, "High-res camera: $it"); _state.update { s -> s.copy(error = EngineError.CameraUnavailable) } }
+    }
+    private var sharedCamera = false
+    @Volatile private var cameraOpenPending = false
     private var installRequested = false
     private var surfaceView: GLSurfaceView? = null
 
@@ -122,12 +148,15 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     @Volatile private var lastFrameTimestamp = 0L
 
     private val coverage = CoverageModel()
+    @Volatile private var pass = CapturePass.Overview
+    private var surface: SurfaceCoverage? = null
     val sectors: List<CoverageModel.Sector> get() = coverage.sectors
     private val io = Executors.newSingleThreadExecutor()
     private var writer: ScanWriter? = null
     private val shotInFlight = AtomicBoolean(false)
     private var lastShotTimeNs = 0L
     private val acceptedSharpness = mutableListOf<Double>()
+    private val acceptedSharpnessFull = mutableListOf<Double>()
 
     private var previousPose: Pose? = null
     private var previousTimestamp = 0L
@@ -136,6 +165,14 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
 
     init {
         _state.update { it.copy(totalSectors = coverage.size, coverage = coverage.snapshot().toList()) }
+    }
+
+    fun actions(): CaptureActions = object : CaptureActions {
+        override fun onBoxChange(box: CaptureBox) = updateBox(box)
+        override fun onConfirmBox() = startCapture()
+        override fun onStartClosePass() = startClosePass()
+        override fun onManualShot() = requestManualShot()
+        override fun onFinish() = finish()
     }
 
     fun attach(view: GLSurfaceView) {
@@ -165,7 +202,8 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
             }
         }
         try {
-            session?.resume()
+            // In shared-camera mode ARCore is resumed by HighResCamera once Camera2 is streaming.
+            if (sharedCamera) cameraOpenPending = true else session?.resume()
         } catch (e: CameraNotAvailableException) {
             fail(EngineError.CameraUnavailable, e)
             session = null
@@ -177,6 +215,10 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     fun pause() {
         surfaceView?.onPause()
         session?.pause()
+        if (sharedCamera) {
+            highRes.close()
+            cameraOpenPending = false
+        }
     }
 
     fun close() {
@@ -190,7 +232,16 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     }
 
     private fun createSession(activity: Activity): Session {
-        val s = Session(activity)
+        val s = if (wantHighResolution) {
+            try {
+                Session(activity, EnumSet.of(Session.Feature.SHARED_CAMERA)).also { sharedCamera = true }
+            } catch (e: Exception) {
+                Log.w(TAG, "Shared camera unavailable, using ARCore's image only", e)
+                Session(activity)
+            }
+        } else {
+            Session(activity)
+        }
         val filter = CameraConfigFilter(s).setFacingDirection(CameraConfig.FacingDirection.BACK)
         s.getSupportedCameraConfigs(filter)
             .maxByOrNull { it.imageSize.width * it.imageSize.height }
@@ -228,9 +279,15 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         val start = anchor?.pose ?: return
         anchorPoseAtStart = start
         val base = boxBase(lastFrameTimestamp) ?: start.translation
-        writer = ScanWriter(repository.newScanDirectory(), box, base)
+        surface = SurfaceCoverage(box.surfacePatches())
+        writer = ScanWriter(repository.newScanDirectory(), box, base, highRes.size?.let { "${it.width}x${it.height}" })
         phase = CapturePhase.Capturing
         _state.update { it.copy(phase = CapturePhase.Capturing) }
+    }
+
+    fun startClosePass() {
+        pass = CapturePass.Close
+        _state.update { it.copy(pass = CapturePass.Close) }
     }
 
     fun requestManualShot() {
@@ -270,6 +327,11 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         if (geometryDirty) {
             s.setDisplayGeometry(Surface.ROTATION_0, viewportWidth, viewportHeight)
             geometryDirty = false
+        }
+        if (sharedCamera && cameraOpenPending) {
+            cameraOpenPending = false
+            highRes.open(s)
+            _state.update { it.copy(highResolution = highRes.size != null) }
         }
         val frame = try {
             s.update()
@@ -424,35 +486,66 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         val distance = sqrt(dx * dx + dy * dy + dz * dz)
         val elevationDeg = Math.toDegrees(asin((dy / distance).toDouble())).toFloat()
         val azimuthDeg = Math.toDegrees(atan2(dz.toDouble(), dx.toDouble())).toFloat()
-        val sector = coverage.sectorIndexFor(elevationDeg, azimuthDeg)
-
-        drawBox(base, COLOR_BOX_CAPTURE)
-        drawCoverage(center, b, camPos, sector)
-        publishCoverage(sector, azimuthDeg)
 
         // Camera looks down its -Z axis.
         val z = pose.zAxis
+        val forward = floatArrayOf(-z[0], -z[1], -z[2])
         val toCenter = floatArrayOf(-dx / distance, -dy / distance, -dz / distance)
         val aimDeg = Math.toDegrees(
-            acos((-(z[0] * toCenter[0] + z[1] * toCenter[1] + z[2] * toCenter[2])).coerceIn(-1f, 1f).toDouble()),
+            acos((forward[0] * toCenter[0] + forward[1] * toCenter[1] + forward[2] * toCenter[2]).coerceIn(-1f, 1f).toDouble()),
         )
 
         val intrinsics = camera.imageIntrinsics
         val dims = intrinsics.imageDimensions
         val focal = intrinsics.focalLength
-        val halfFovDeg = Math.toDegrees(atan((min(dims[0], dims[1]) / 2f / max(focal[0], focal[1])).toDouble()))
+        val halfFovRad = atan(min(dims[0], dims[1]) / 2f / max(focal[0], focal[1]))
+        val halfFovDeg = Math.toDegrees(halfFovRad.toDouble())
         val objectHalfAngleDeg = Math.toDegrees(atan((b.boundingRadius / distance).toDouble()))
-
         val (linearSpeed, angularSpeed) = motion(pose, frame.timestamp)
+        val steady = linearSpeed <= 0.5f && angularSpeed <= 1.2f
 
-        val guidance = when {
-            elevationDeg < 5f -> Guidance.RaisePhone
-            aimDeg > 0.75 * halfFovDeg -> Guidance.AimAtObject
-            objectHalfAngleDeg > 1.0 * halfFovDeg -> Guidance.MoveBack
-            objectHalfAngleDeg < 0.2 * halfFovDeg -> Guidance.MoveCloser
-            linearSpeed > 0.5f || angularSpeed > 1.2f -> Guidance.SlowDown
-            sector == null || coverage.isFilled(sector) -> Guidance.MoveToEmptySpot
-            else -> Guidance.HoldStill
+        drawBox(base, COLOR_BOX_CAPTURE)
+        val guidance: Guidance
+        var sector: Int? = null
+        var contributions: List<SurfaceCoverage.Contribution> = emptyList()
+
+        if (pass == CapturePass.Overview) {
+            sector = coverage.sectorIndexFor(elevationDeg, azimuthDeg)
+            drawCoverage(center, b, camPos, sector)
+            publishCoverage(sector, azimuthDeg)
+            guidance = when {
+                elevationDeg < 5f -> Guidance.RaisePhone
+                aimDeg > 0.75 * halfFovDeg -> Guidance.AimAtObject
+                objectHalfAngleDeg > 1.0 * halfFovDeg -> Guidance.MoveBack
+                objectHalfAngleDeg < 0.2 * halfFovDeg -> Guidance.MoveCloser
+                !steady -> Guidance.SlowDown
+                sector == null || coverage.isFilled(sector) -> Guidance.MoveToEmptySpot
+                else -> Guidance.HoldStill
+            }
+            publishDistance(null, distance, null)
+        } else {
+            val cover = surface ?: return
+            // Close range: nearer than the whole-object view, but not inside the focus limit.
+            val overviewDistance = b.boundingRadius / sin(0.9f * halfFovRad)
+            val near = b.boundingRadius + MIN_FOCUS_M
+            val far = max(0.75f * overviewDistance, near + 0.12f)
+            val status = when {
+                distance < near -> DistanceStatus.TooClose
+                distance > far -> DistanceStatus.TooFar
+                else -> DistanceStatus.Good
+            }
+            publishDistance(status, distance, near..far)
+            contributions = cover.contributions(b.toLocal(camPos, base), b.toLocalVector(forward), halfFovRad, far)
+            drawSurface(base, b, cover, camPos, contributions)
+            guidance = when {
+                elevationDeg < 3f -> Guidance.RaisePhone
+                status == DistanceStatus.TooFar -> Guidance.MoveCloserForDetail
+                status == DistanceStatus.TooClose -> Guidance.MoveBack
+                aimDeg > halfFovDeg -> Guidance.AimAtObject
+                !steady -> Guidance.SlowDown
+                contributions.size < cover.minUsefulGain -> Guidance.MoveToUncovered
+                else -> Guidance.HoldStill
+            }
         }
         setGuidance(guidance)
 
@@ -460,7 +553,48 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         val manual = manualShotRequested
         if ((guidance == Guidance.HoldStill || manual) && cooledDown && !shotInFlight.get()) {
             manualShotRequested = false
-            takeShot(frame, camera, sector?.takeUnless { coverage.isFilled(it) })
+            takeShot(frame, camera, sector?.takeUnless { coverage.isFilled(it) }, contributions)
+        }
+    }
+
+    private fun publishDistance(status: DistanceStatus?, distance: Float, range: ClosedFloatingPointRange<Float>?) {
+        val cm = (distance * 100).roundToInt() / 2 * 2
+        val rangeCm = range?.let { (it.start * 100).roundToInt()..(it.endInclusive * 100).roundToInt() } ?: 0..0
+        val current = _state.value
+        if (current.distanceStatus != status || current.distanceCm != cm || current.goodDistanceCm != rangeCm) {
+            _state.update { it.copy(distanceStatus = status, distanceCm = cm, goodDistanceCm = rangeCm) }
+        }
+    }
+
+    /** Surface dots: white = no close-up yet, orange/yellow = 1–2 views, green = done. */
+    private fun drawSurface(
+        base: FloatArray,
+        b: CaptureBox,
+        cover: SurfaceCoverage,
+        camPos: FloatArray,
+        contributions: List<SurfaceCoverage.Contribution>,
+    ) {
+        val counts = cover.counts()
+        val dotSize = max(viewportWidth / 45f, 14f)
+        batch.clear()
+        cover.patches.forEachIndexed { i, patch ->
+            val world = b.toWorld(patch.position, base)
+            val normal = b.toWorld(patch.normal, floatArrayOf(0f, 0f, 0f))
+            val toCam = floatArrayOf(camPos[0] - world[0], camPos[1] - world[1], camPos[2] - world[2])
+            val facing = normal[0] * toCam[0] + normal[1] * toCam[1] + normal[2] * toCam[2] > 0f
+            val color = when (counts[i]) {
+                0 -> COLOR_EMPTY
+                1 -> COLOR_ONE_VIEW
+                2 -> COLOR_CURRENT
+                else -> COLOR_FILLED
+            }
+            batch.add(world, if (facing) color else floatArrayOf(color[0], color[1], color[2], 0.25f))
+        }
+        primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = dotSize)
+        if (contributions.isNotEmpty()) {
+            batch.clear()
+            contributions.forEach { batch.add(b.toWorld(cover.patches[it.patch].position, base), COLOR_WOULD_CAPTURE) }
+            primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = dotSize * 0.55f)
         }
     }
 
@@ -490,7 +624,12 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         return smoothedLinearSpeed to smoothedAngularSpeed
     }
 
-    private fun takeShot(frame: Frame, camera: Camera, sector: Int?) {
+    private fun takeShot(
+        frame: Frame,
+        camera: Camera,
+        sector: Int?,
+        contributions: List<SurfaceCoverage.Contribution>,
+    ) {
         if (anchor?.trackingState != TrackingState.TRACKING) return
         val image = try {
             frame.acquireCameraImage()
@@ -500,9 +639,9 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
             Log.w(TAG, "acquireCameraImage failed", e)
             return
         }
-        val width = image.width
-        val height = image.height
-        val nv21 = try {
+        val cpuWidth = image.width
+        val cpuHeight = image.height
+        val cpuNv21 = try {
             ImageQuality.toNv21(image)
         } finally {
             image.close()
@@ -520,16 +659,25 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         val intr = camera.imageIntrinsics
         val focal = intr.focalLength
         val principal = intr.principalPoint
-        val intrinsics = ScanWriter.Intrinsics(focal[0], focal[1], principal[0], principal[1])
+        val cpuIntrinsics = ScanWriter.Intrinsics(focal[0], focal[1], principal[0], principal[1])
         val timestamp = frame.timestamp
+        val shotPass = pass
         val target = writer ?: return
 
         shotInFlight.set(true)
         lastShotTimeNs = timestamp
         io.execute {
             try {
+                // Prefer the full-resolution frame with the same sensor timestamp; same field of
+                // view as ARCore's image, so intrinsics scale with the width ratio.
+                val full = if (sharedCamera) highRes.take(timestamp) else null
+                val nv21 = full?.nv21 ?: cpuNv21
+                val width = full?.width ?: cpuWidth
+                val height = full?.height ?: cpuHeight
+                val intrinsics = if (full != null) cpuIntrinsics.scaled(full.width.toFloat() / cpuWidth) else cpuIntrinsics
+
                 val report = ImageQuality.analyze(nv21, width, height)
-                val issue = qualityIssue(report)
+                val issue = qualityIssue(report, full != null)
                 if (issue != null) {
                     _state.update { it.copy(lastIssue = issue) }
                     _events.trySend(CaptureEvent.PhotoRejected(issue))
@@ -538,15 +686,25 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
                     target.addFrame(
                         nv21, width, height, objectRelative, sheet, rawCameraToWorld, anchorMatrix,
                         intrinsics, report.sharpness, sector, timestamp,
+                        pass = if (shotPass == CapturePass.Overview) "overview" else "close",
+                        imageSource = if (full != null) "full_resolution" else "arcore_cpu",
                     )
-                    acceptedSharpness += report.sharpness
+                    (if (full != null) acceptedSharpnessFull else acceptedSharpness) += report.sharpness
                     sector?.let { coverage.markFilled(it) }
+                    surface?.commit(contributions)
+                    val overviewDone = coverage.filledCount() >= coverage.size * OVERVIEW_DONE_FRACTION
+                    if (shotPass == CapturePass.Overview && overviewDone) {
+                        pass = CapturePass.Close
+                    }
                     _state.update {
                         it.copy(
                             photoCount = target.frameCount,
                             sheetPhotoCount = target.sheetFrameCount,
                             filledSectors = coverage.filledCount(),
                             coverage = coverage.snapshot().toList(),
+                            surfaceProgress = surface?.progress() ?: 0f,
+                            pass = pass,
+                            imageSize = "${width}×$height",
                             lastIssue = null,
                         )
                     }
@@ -561,8 +719,9 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     }
 
     /** Runs on [io]. Sharpness threshold adapts to this scene: it is relative to accepted photos. */
-    private fun qualityIssue(report: QualityReport): QualityIssue? {
-        val median = acceptedSharpness.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
+    private fun qualityIssue(report: QualityReport, fullResolution: Boolean): QualityIssue? {
+        // Sharpness scales with resolution, so each image source keeps its own reference.
+        val median = (if (fullResolution) acceptedSharpnessFull else acceptedSharpness).sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
         return when {
             report.meanLuma < 40 -> QualityIssue.TooDark
             report.meanLuma > 220 || report.clippedFraction > 0.25 -> QualityIssue.TooBright
@@ -593,11 +752,10 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     }
 
     private fun drawBox(base: FloatArray, color: FloatArray) {
-        val corners = box.corners(base)
         batch.clear()
-        CaptureBox.EDGES.forEach { (a, b) ->
-            batch.add(corners[a], color)
-            batch.add(corners[b], color)
+        box.wireframe(base).forEach { (a, b) ->
+            batch.add(a, color)
+            batch.add(b, color)
         }
         primitives.draw(GLES20.GL_LINES, batch.toArray(), viewProjection, lineWidth = 6f)
     }
@@ -682,6 +840,8 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         const val SHEET_MAX_AGE_NS = 2_000_000_000L
         const val SPEED_SMOOTHING_S = 0.2f
         const val MIN_SHARPNESS = 10.0
+        const val MIN_FOCUS_M = 0.12f
+        const val OVERVIEW_DONE_FRACTION = 0.9f
 
         val COLOR_PLANE = floatArrayOf(1f, 1f, 1f, 0.25f)
         val COLOR_BOX = floatArrayOf(0.2f, 0.8f, 1f, 1f)
@@ -691,6 +851,8 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         val COLOR_FILLED = floatArrayOf(0.3f, 1f, 0.4f, 0.95f)
         val COLOR_CURRENT = floatArrayOf(1f, 0.85f, 0.1f, 1f)
         val COLOR_FEATURE = floatArrayOf(1f, 0.9f, 0.3f, 0.9f)
+        val COLOR_ONE_VIEW = floatArrayOf(1f, 0.55f, 0.1f, 0.95f)
+        val COLOR_WOULD_CAPTURE = floatArrayOf(0.2f, 0.9f, 1f, 1f)
         const val DOME_MARGIN_M = 0.04f
     }
 }

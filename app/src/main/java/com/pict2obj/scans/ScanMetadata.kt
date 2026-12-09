@@ -1,5 +1,6 @@
 package com.pict2obj.scans
 
+import com.pict2obj.capture.BoxShape
 import com.pict2obj.capture.CaptureBox
 import org.json.JSONObject
 import java.io.File
@@ -53,6 +54,7 @@ data class ScanMetadata(
                 depth = boxJson.getDouble("depth").toFloat(),
                 height = boxJson.getDouble("height").toFloat(),
                 yawDeg = boxJson.getDouble("yaw_deg").toFloat(),
+                shape = if (boxJson.optString("shape") == "dome") BoxShape.Dome else BoxShape.Cuboid,
             )
             // With the printed marker sheet, poses come from it (no drift). Photos where the
             // sheet was not seen keep a drifting ARCore pose: leave them out of the reconstruction.

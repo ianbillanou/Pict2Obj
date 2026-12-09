@@ -31,10 +31,10 @@ class CoverageModel {
     private class Ring(val elevationMinDeg: Float, val elevationMaxDeg: Float, val slices: Int)
 
     private val rings = listOf(
-        Ring(5f, 25f, 18),
-        Ring(25f, 45f, 16),
-        Ring(45f, 65f, 12),
-        Ring(65f, 88f, 6),
+        // Overview pass only: close-up detail is tracked by SurfaceCoverage.
+        Ring(5f, 35f, 12),
+        Ring(35f, 65f, 8),
+        Ring(65f, 88f, 3),
     )
 
     val sectors: List<Sector> = rings.flatMapIndexed { ringIndex, ring ->

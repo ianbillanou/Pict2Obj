@@ -14,6 +14,8 @@
     <string name="home_cancel">Annuler</string>
     <string name="home_preparing">Préparation…</string>
     <string name="home_share_chooser">Envoyer le scan</string>
+    <string name="home_high_res">Photos pleine résolution</string>
+    <string name="home_high_res_hint">Plus de détails. Désactive si la caméra ne démarre pas.</string>
     <string name="home_marker_sheet">Feuille à imprimer (A4) pour des scans plus précis</string>
 
     <!-- Capture -->
@@ -27,6 +29,16 @@
     <string name="capture_confirm_box">Valider la boîte et commencer</string>
     <string name="capture_progress">%1$d photos · zones couvertes %2$d / %3$d</string>
     <string name="capture_manual">Photo</string>
+    <string name="capture_shape_cuboid">Pavé</string>
+    <string name="capture_shape_dome">Demi-sphère</string>
+    <string name="capture_box_diameter">Diamètre : %1$d cm</string>
+    <string name="capture_pass_overview">1. Tour d\'ensemble (objet entier dans l\'image)</string>
+    <string name="capture_pass_close">2. Photos de près (détails)</string>
+    <string name="capture_progress_close">%1$d photos · surface couverte %2$d %%</string>
+    <string name="capture_go_close">Passer aux photos de près →</string>
+    <string name="capture_distance_far">Trop loin (%1$d cm) : vise %2$d à %3$d cm</string>
+    <string name="capture_distance_good">Bonne distance (%1$d cm)</string>
+    <string name="capture_distance_close">Trop près (%1$d cm) : recule à %2$d cm minimum</string>
     <string name="capture_sheet_seen">Feuille repérée sur %1$d / %2$d photos</string>
     <string name="capture_finish">Terminer</string>
     <string name="capture_finished_title">Scan terminé</string>
@@ -50,6 +62,8 @@
     <string name="guidance_back">Recule un peu.</string>
     <string name="guidance_slow">Ralentis…</string>
     <string name="guidance_empty_spot">Tourne autour de l\'objet vers un point blanc (en haut et en bas aussi).</string>
+    <string name="guidance_closer_detail">Rapproche-toi de l\'objet pour les détails (il peut dépasser de l\'image).</string>
+    <string name="guidance_uncovered">Vise une zone de l\'objet aux points blancs ou orange, sous un autre angle.</string>
     <string name="guidance_hold">Ne bouge plus…</string>
     <string name="guidance_finished">Scan terminé.</string>
 

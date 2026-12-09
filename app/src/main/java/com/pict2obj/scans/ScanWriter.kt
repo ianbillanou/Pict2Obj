@@ -4,6 +4,7 @@ import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
 import com.google.ar.core.Pose
+import com.pict2obj.capture.BoxShape
 import com.pict2obj.capture.CaptureBox
 import com.pict2obj.capture.SheetPose
 import org.json.JSONArray
@@ -17,7 +18,13 @@ import java.io.File
  *                           OpenGL camera convention, ARCore world in metres with Y up)
  * Not thread-safe: call from a single background thread.
  */
-class ScanWriter(val directory: File, private val box: CaptureBox, private val boxBase: FloatArray) {
+class ScanWriter(
+    val directory: File,
+    private val box: CaptureBox,
+    private val boxBase: FloatArray,
+    /** "WxH" of the full-resolution stream when the shared camera provides one. */
+    private val fullResolutionStream: String?,
+) {
     private val imagesDir = File(directory, "images").apply { mkdirs() }
     private val frames = JSONArray()
     private val records = ArrayList<PoseRecord>()
@@ -39,6 +46,8 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
         sharpness: Double,
         sectorIndex: Int?,
         timestampNs: Long,
+        pass: String,
+        imageSource: String,
     ) {
         val name = "frame_%03d.jpg".format(frames.length())
         File(imagesDir, name).outputStream().use { out ->
@@ -59,6 +68,8 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
                 .put("sharpness", sharpness)
                 .put("sector", sectorIndex ?: -1)
                 .put("timestamp_ns", timestampNs)
+                .put("capture_pass", pass)
+                .put("image_source", imageSource)
                 .apply {
                     if (sheet != null) {
                         put("sheet_transform_matrix", rowMajor(sheet.cameraToSheet))
@@ -128,7 +139,9 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
             .put(
                 "pict2obj",
                 JSONObject()
-                    .put("version", 3)
+                    .put("version", 4)
+                    .put("full_resolution_stream", fullResolutionStream ?: JSONObject.NULL)
+                    .put("frames_note", "w/h/fl/cx/cy are per frame: full-resolution and ARCore (1080p) photos can be mixed; capture_pass = overview (whole object in frame) or close (detail, object may be cut by the image border)")
                     .put("poses", "transform_matrix: from the printed marker sheet when pose_source = sheet, else ARCore pose relative to the object anchor (frame of the anchor at capture start); arcore_transform_matrix = raw ARCore pose; sheet_transform_matrix = camera in the sheet frame (origin sheet centre, +Y up)")
                     .put("sheet", sheetInfo)
                     .put("complete", complete)
@@ -140,7 +153,9 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
                             .put("width", box.width.toDouble())
                             .put("depth", box.depth.toDouble())
                             .put("height", box.height.toDouble())
-                            .put("yaw_deg", box.yawDeg.toDouble()),
+                            .put("yaw_deg", box.yawDeg.toDouble())
+                            .put("shape", if (box.shape == BoxShape.Dome) "dome" else "cuboid")
+                            .apply { if (box.shape == BoxShape.Dome) put("radius", box.domeRadius.toDouble()) },
                     ),
             )
         if (first != null) {
@@ -157,7 +172,10 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
         (0 until 4).map { row -> JSONArray((0 until 4).map { col -> m[col * 4 + row].toDouble() }) },
     )
 
-    data class Intrinsics(val fx: Float, val fy: Float, val cx: Float, val cy: Float)
+    data class Intrinsics(val fx: Float, val fy: Float, val cx: Float, val cy: Float) {
+        /** Same field of view at [factor] × the resolution (pixel-centre convention). */
+        fun scaled(factor: Float) = Intrinsics(fx * factor, fy * factor, (cx + 0.5f) * factor - 0.5f, (cy + 0.5f) * factor - 0.5f)
+    }
 
     companion object {
         const val TRANSFORMS_FILE = "transforms.json"

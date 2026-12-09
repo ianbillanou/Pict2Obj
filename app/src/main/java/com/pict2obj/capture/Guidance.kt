@@ -17,6 +17,8 @@ enum class Guidance {
     MoveBack,
     SlowDown,
     MoveToEmptySpot,
+    MoveCloserForDetail,
+    MoveToUncovered,
     HoldStill,
     Finished,
 }

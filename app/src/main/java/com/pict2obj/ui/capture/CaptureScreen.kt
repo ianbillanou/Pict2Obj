@@ -61,7 +61,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.pict2obj.R
+import com.pict2obj.capture.BoxShape
+import com.pict2obj.capture.CaptureActions
 import com.pict2obj.capture.CaptureBox
+import com.pict2obj.capture.CapturePass
+import com.pict2obj.capture.CaptureSettings
+import com.pict2obj.capture.DistanceStatus
 import com.pict2obj.capture.CaptureEngine
 import com.pict2obj.capture.CaptureEngineState
 import com.pict2obj.capture.CaptureEvent
@@ -107,7 +112,8 @@ fun CaptureScreen(onExit: () -> Unit) {
 private fun ArCapture(onExit: () -> Unit) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    val engine = remember { CaptureEngine(ScanRepository(context)) }
+    val engine = remember { CaptureEngine(ScanRepository(context), context, CaptureSettings.highResolution(context)) }
+    val actions = remember(engine) { engine.actions() }
     val state by engine.state.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -135,15 +141,7 @@ private fun ArCapture(onExit: () -> Unit) {
             factory = { ctx -> createArSurface(ctx, engine) },
             modifier = Modifier.fillMaxSize(),
         )
-        CaptureOverlay(
-            state = state,
-            sectors = engine.sectors,
-            onBoxChange = engine::updateBox,
-            onConfirmBox = engine::startCapture,
-            onManualShot = engine::requestManualShot,
-            onFinish = engine::finish,
-            onExit = onExit,
-        )
+        CaptureOverlay(state = state, sectors = engine.sectors, actions = actions, onExit = onExit)
     }
 }
 
@@ -165,10 +163,7 @@ private fun createArSurface(context: Context, engine: CaptureEngine) = GLSurface
 private fun CaptureOverlay(
     state: CaptureEngineState,
     sectors: List<CoverageModel.Sector>,
-    onBoxChange: (CaptureBox) -> Unit,
-    onConfirmBox: () -> Unit,
-    onManualShot: () -> Unit,
-    onFinish: () -> Unit,
+    actions: CaptureActions,
     onExit: () -> Unit,
 ) {
     Column(
@@ -190,15 +185,28 @@ private fun CaptureOverlay(
                 }
                 if (state.phase == CapturePhase.Capturing) {
                     Spacer(Modifier.height(8.dp))
+                    val overview = state.pass == CapturePass.Overview
+                    Text(
+                        stringResource(if (overview) R.string.capture_pass_overview else R.string.capture_pass_close),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color(0xFF4FC3F7),
+                    )
                     LinearProgressIndicator(
-                        progress = { state.filledSectors / state.totalSectors.coerceAtLeast(1).toFloat() },
+                        progress = {
+                            if (overview) state.filledSectors / state.totalSectors.coerceAtLeast(1).toFloat() else state.surfaceProgress
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        stringResource(R.string.capture_progress, state.photoCount, state.filledSectors, state.totalSectors),
+                        if (overview) {
+                            stringResource(R.string.capture_progress, state.photoCount, state.filledSectors, state.totalSectors)
+                        } else {
+                            stringResource(R.string.capture_progress_close, state.photoCount, (state.surfaceProgress * 100).roundToInt())
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White,
                     )
+                    state.distanceStatus?.let { DistanceIndicator(it, state.distanceCm, state.goodDistanceCm) }
                     if (state.photoCount > 0) {
                         Text(
                             stringResource(R.string.capture_sheet_seen, state.sheetPhotoCount, state.photoCount),
@@ -210,7 +218,7 @@ private fun CaptureOverlay(
             }
             Column(horizontalAlignment = Alignment.End) {
                 TextButton(onClick = onExit) { Text(stringResource(R.string.capture_close), color = Color.White) }
-                if (state.phase == CapturePhase.Capturing) {
+                if (state.phase == CapturePhase.Capturing && state.pass == CapturePass.Overview) {
                     CoverageMap(
                         sectors = sectors,
                         filled = state.coverage,
@@ -226,9 +234,9 @@ private fun CaptureOverlay(
 
         when (state.phase) {
             CapturePhase.Placing -> if (state.boxPlaced) {
-                BoxControls(state.box, onBoxChange, onConfirmBox)
+                BoxControls(state.box, actions::onBoxChange, actions::onConfirmBox)
             }
-            CapturePhase.Capturing -> CaptureControls(state, onManualShot, onFinish)
+            CapturePhase.Capturing -> CaptureControls(state, actions)
             CapturePhase.Finished -> FinishedPanel(state.photoCount, onExit)
         }
     }
@@ -237,17 +245,31 @@ private fun CaptureOverlay(
 @Composable
 private fun BoxControls(box: CaptureBox, onBoxChange: (CaptureBox) -> Unit, onConfirm: () -> Unit) {
     OverlayPanel(Modifier.fillMaxWidth()) {
-        LabeledSlider(R.string.capture_box_width, (box.width * 100).roundToInt(), box.width, 0.05f..1f) {
-            onBoxChange(box.copy(width = it))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            ShapeButton(R.string.capture_shape_cuboid, box.shape == BoxShape.Cuboid, Modifier.weight(1f)) {
+                onBoxChange(box.withShape(BoxShape.Cuboid))
+            }
+            ShapeButton(R.string.capture_shape_dome, box.shape == BoxShape.Dome, Modifier.weight(1f)) {
+                onBoxChange(box.withShape(BoxShape.Dome))
+            }
         }
-        LabeledSlider(R.string.capture_box_depth, (box.depth * 100).roundToInt(), box.depth, 0.05f..1f) {
-            onBoxChange(box.copy(depth = it))
-        }
-        LabeledSlider(R.string.capture_box_height, (box.height * 100).roundToInt(), box.height, 0.05f..1f) {
-            onBoxChange(box.copy(height = it))
-        }
-        LabeledSlider(R.string.capture_box_rotation, box.yawDeg.roundToInt(), box.yawDeg, 0f..180f) {
-            onBoxChange(box.copy(yawDeg = it))
+        if (box.shape == BoxShape.Cuboid) {
+            LabeledSlider(R.string.capture_box_width, (box.width * 100).roundToInt(), box.width, 0.05f..1f) {
+                onBoxChange(box.copy(width = it))
+            }
+            LabeledSlider(R.string.capture_box_depth, (box.depth * 100).roundToInt(), box.depth, 0.05f..1f) {
+                onBoxChange(box.copy(depth = it))
+            }
+            LabeledSlider(R.string.capture_box_height, (box.height * 100).roundToInt(), box.height, 0.05f..1f) {
+                onBoxChange(box.copy(height = it))
+            }
+            LabeledSlider(R.string.capture_box_rotation, box.yawDeg.roundToInt(), box.yawDeg, 0f..180f) {
+                onBoxChange(box.copy(yawDeg = it))
+            }
+        } else {
+            LabeledSlider(R.string.capture_box_diameter, (box.width * 100).roundToInt(), box.width, 0.05f..1f) {
+                onBoxChange(box.asDome(it / 2f))
+            }
         }
         Button(onClick = onConfirm, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             Text(stringResource(R.string.capture_confirm_box))
@@ -268,11 +290,11 @@ private fun LabeledSlider(
 }
 
 @Composable
-private fun CaptureControls(state: CaptureEngineState, onManualShot: () -> Unit, onFinish: () -> Unit) {
+private fun CaptureControls(state: CaptureEngineState, actions: CaptureActions) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        if (state.photoCount >= 20 && state.filledSectors < state.totalSectors) {
-            OverlayPanel(Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.capture_finish_hint), color = Color.White, textAlign = TextAlign.Center)
+        if (state.pass == CapturePass.Overview && state.photoCount > 0) {
+            Button(onClick = actions::onStartClosePass, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.capture_go_close))
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -282,13 +304,44 @@ private fun CaptureControls(state: CaptureEngineState, onManualShot: () -> Unit,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Spacer(Modifier.size(110.dp))
-            FilledTonalButton(onClick = onManualShot, shape = CircleShape, modifier = Modifier.size(84.dp)) {
+            FilledTonalButton(onClick = actions::onManualShot, shape = CircleShape, modifier = Modifier.size(84.dp)) {
                 Text(stringResource(R.string.capture_manual))
             }
-            OutlinedButton(onClick = onFinish, enabled = state.photoCount > 0, modifier = Modifier.size(width = 110.dp, height = 48.dp)) {
+            OutlinedButton(
+                onClick = actions::onFinish,
+                enabled = state.photoCount > 0,
+                modifier = Modifier.size(width = 110.dp, height = 48.dp),
+            ) {
                 Text(stringResource(R.string.capture_finish), color = Color.White)
             }
         }
+    }
+}
+
+@Composable
+private fun DistanceIndicator(status: DistanceStatus, distanceCm: Int, goodRangeCm: IntRange) {
+    val (label, color) = when (status) {
+        DistanceStatus.TooFar -> R.string.capture_distance_far to Color(0xFFFFB74D)
+        DistanceStatus.Good -> R.string.capture_distance_good to Color(0xFF4CFF66)
+        DistanceStatus.TooClose -> R.string.capture_distance_close to Color(0xFFFF6E6E)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+        Box(Modifier.size(12.dp).background(color, CircleShape))
+        Spacer(Modifier.size(6.dp))
+        Text(
+            stringResource(label, distanceCm, goodRangeCm.first, goodRangeCm.last),
+            style = MaterialTheme.typography.bodySmall,
+            color = color,
+        )
+    }
+}
+
+@Composable
+private fun ShapeButton(@StringRes label: Int, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    if (selected) {
+        Button(onClick = onClick, modifier = modifier) { Text(stringResource(label)) }
+    } else {
+        OutlinedButton(onClick = onClick, modifier = modifier) { Text(stringResource(label), color = Color.White) }
     }
 }
 
@@ -342,6 +395,8 @@ private fun Guidance.textRes(): Int = when (this) {
     Guidance.MoveBack -> R.string.guidance_back
     Guidance.SlowDown -> R.string.guidance_slow
     Guidance.MoveToEmptySpot -> R.string.guidance_empty_spot
+    Guidance.MoveCloserForDetail -> R.string.guidance_closer_detail
+    Guidance.MoveToUncovered -> R.string.guidance_uncovered
     Guidance.HoldStill -> R.string.guidance_hold
     Guidance.Finished -> R.string.guidance_finished
 }

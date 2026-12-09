@@ -1,0 +1,211 @@
+package com.pict2obj.capture
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.Image
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.util.Size
+import com.google.ar.core.Session
+import com.google.ar.core.SharedCamera
+import kotlin.math.abs
+
+/** A full-resolution photo grabbed from the shared camera stream. */
+class HighResShot(val nv21: ByteArray, val width: Int, val height: Int)
+
+/**
+ * Runs ARCore through Camera2 "shared camera" so that an extra full-resolution YUV stream can be
+ * added next to ARCore's own (tracking keeps using ARCore's 1080p image). The extra stream has the
+ * same aspect ratio as ARCore's CPU image, so its intrinsics are ARCore's scaled by width ratio.
+ * Every capture request feeds all streams, so a photo and an ARCore frame share a sensor timestamp.
+ */
+class HighResCamera(private val context: Context) {
+    private var thread: HandlerThread? = null
+    private var handler: Handler? = null
+    private var device: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var reader: ImageReader? = null
+    private val recent = ArrayDeque<Image>()
+    @Volatile private var arActive = false
+
+    /** Size of the extra stream, or null when only ARCore's stream is available. */
+    @Volatile var size: Size? = null
+        private set
+
+    var onError: ((String) -> Unit)? = null
+
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {}
+
+    @SuppressLint("MissingPermission")
+    fun open(session: Session) {
+        val t = HandlerThread("high-res-camera").also { it.start() }
+        thread = t
+        val h = Handler(t.looper)
+        handler = h
+        val shared = session.sharedCamera
+        val cameraId = session.cameraConfig.cameraId
+        val cpu = session.cameraConfig.imageSize
+        val manager = context.getSystemService(CameraManager::class.java)
+        try {
+            val map = manager.getCameraCharacteristics(cameraId).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val aspect = cpu.width.toFloat() / cpu.height
+            val best = map?.getOutputSizes(ImageFormat.YUV_420_888)
+                ?.filter { abs(it.width.toFloat() / it.height - aspect) < 0.02f && it.width > cpu.width }
+                ?.maxByOrNull { it.width.toLong() * it.height }
+            if (best != null) {
+                reader = ImageReader.newInstance(best.width, best.height, ImageFormat.YUV_420_888, KEEP_IMAGES + 2).apply {
+                    setOnImageAvailableListener({ r -> onImage(r) }, h)
+                }
+                size = best
+                shared.setAppSurfaces(cameraId, listOf(reader!!.surface))
+            } else {
+                shared.setAppSurfaces(cameraId, emptyList())
+            }
+            manager.openCamera(cameraId, shared.createARDeviceStateCallback(deviceCallback(session, shared), h), h)
+        } catch (e: Exception) {
+            Log.e(TAG, "Opening shared camera failed", e)
+            onError?.invoke(e.message ?: "camera")
+        }
+    }
+
+    private fun deviceCallback(session: Session, shared: SharedCamera) = object : CameraDevice.StateCallback() {
+        override fun onOpened(camera: CameraDevice) {
+            device = camera
+            createCaptureSession(session, shared, camera, withExtraStream = reader != null)
+        }
+
+        override fun onDisconnected(camera: CameraDevice) {
+            camera.close()
+            device = null
+        }
+
+        override fun onError(camera: CameraDevice, error: Int) {
+            Log.e(TAG, "Camera error $error")
+            camera.close()
+            device = null
+            onError?.invoke("camera error $error")
+        }
+    }
+
+    private fun createCaptureSession(session: Session, shared: SharedCamera, camera: CameraDevice, withExtraStream: Boolean) {
+        try {
+            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+            val surfaces = shared.arCoreSurfaces.toMutableList()
+            if (withExtraStream) reader?.surface?.let { surfaces += it }
+            surfaces.forEach { builder.addTarget(it) }
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            val callback = object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(cs: CameraCaptureSession) {
+                    captureSession = cs
+                    try {
+                        cs.setRepeatingRequest(builder.build(), captureCallback, handler)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "setRepeatingRequest failed", e)
+                    }
+                }
+
+                override fun onConfigureFailed(cs: CameraCaptureSession) {
+                    Log.w(TAG, "Capture session refused (extra stream: $withExtraStream)")
+                    if (withExtraStream) {
+                        // The camera cannot add a full-resolution stream: carry on with ARCore's only.
+                        size = null
+                        shared.setAppSurfaces(session.cameraConfig.cameraId, emptyList())
+                        createCaptureSession(session, shared, camera, withExtraStream = false)
+                    } else {
+                        onError?.invoke("capture session")
+                    }
+                }
+
+                override fun onActive(cs: CameraCaptureSession) {
+                    if (arActive) return
+                    try {
+                        session.resume()
+                        arActive = true
+                        shared.setCaptureCallback(captureCallback, handler)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "ARCore resume failed", e)
+                        onError?.invoke("resume")
+                    }
+                }
+            }
+            camera.createCaptureSession(surfaces, shared.createARSessionStateCallback(callback, handler), handler)
+        } catch (e: Exception) {
+            Log.e(TAG, "createCaptureSession failed", e)
+            onError?.invoke(e.message ?: "capture session")
+        }
+    }
+
+    private fun onImage(r: ImageReader) {
+        val image = try {
+            r.acquireNextImage()
+        } catch (e: IllegalStateException) {
+            null
+        } ?: return
+        synchronized(recent) {
+            recent.addLast(image)
+            while (recent.size > KEEP_IMAGES) recent.removeFirst().close()
+        }
+    }
+
+    /**
+     * The full-resolution photo taken at [timestampNs], waiting briefly for it if needed.
+     * Returns null when it does not arrive (then the caller falls back to ARCore's image).
+     */
+    fun take(timestampNs: Long, timeoutMs: Long = 200): HighResShot? {
+        if (size == null) return null
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val match = synchronized(recent) {
+                recent.minByOrNull { abs(it.timestamp - timestampNs) }
+                    ?.takeIf { abs(it.timestamp - timestampNs) <= MATCH_TOLERANCE_NS }
+                    ?.also { recent.remove(it) }
+            }
+            if (match != null) {
+                return try {
+                    HighResShot(ImageQuality.toNv21(match), match.width, match.height)
+                } finally {
+                    match.close()
+                }
+            }
+            val newest = synchronized(recent) { recent.lastOrNull()?.timestamp ?: 0L }
+            if (newest > timestampNs + MATCH_TOLERANCE_NS || System.currentTimeMillis() > deadline) return null
+            Thread.sleep(10)
+        }
+    }
+
+    /** Call after ARCore's session.pause(). */
+    fun close() {
+        arActive = false
+        try {
+            captureSession?.close()
+        } catch (e: Exception) {
+            Log.w(TAG, "close capture session", e)
+        }
+        captureSession = null
+        device?.close()
+        device = null
+        synchronized(recent) {
+            recent.forEach { it.close() }
+            recent.clear()
+        }
+        reader?.close()
+        reader = null
+        thread?.quitSafely()
+        thread = null
+        handler = null
+    }
+
+    private companion object {
+        const val TAG = "HighResCamera"
+        const val KEEP_IMAGES = 4
+        const val MATCH_TOLERANCE_NS = 20_000_000L
+    }
+}

@@ -11,8 +11,12 @@ import org.opencv.core.MatOfPoint2f
 import org.opencv.core.MatOfPoint3f
 import org.opencv.core.Point
 import org.opencv.core.Point3
+import org.opencv.core.Size
+import org.opencv.core.TermCriteria
+import org.opencv.imgproc.Imgproc
 import org.opencv.objdetect.ArucoDetector
 import org.opencv.objdetect.Objdetect
+import kotlin.math.max
 import kotlin.math.sqrt
 
 /** Pose of the camera in the sheet frame (origin = sheet centre, +Y up, metres, OpenGL camera). */
@@ -31,6 +35,7 @@ object MarkerSheet {
             listOf(0.0 to -0.1245, 0.0 to 0.1245)
     private const val MIN_MARKERS = 2
     private const val MAX_RMS_PX = 3.0
+    private const val DETECTION_WIDTH = 2000
 
     private val ready: Boolean by lazy {
         OpenCVLoader.initLocal().also { if (!it) Log.e(TAG, "OpenCV failed to load") }
@@ -44,8 +49,12 @@ object MarkerSheet {
         val gray = Mat(height, width, CvType.CV_8UC1).apply { put(0, 0, luma, 0, width * height) }
         val corners = ArrayList<Mat>()
         val ids = Mat()
+        // Full-resolution photos are searched at ~2000 px wide (much faster), then the corners
+        // are refined on the full image.
+        val scale = if (width > DETECTION_WIDTH) DETECTION_WIDTH.toDouble() / width else 1.0
+        val small = if (scale < 1.0) Mat().also { Imgproc.resize(gray, it, Size(), scale, scale, Imgproc.INTER_AREA) } else gray
         try {
-            detector.detectMarkers(gray, corners, ids)
+            detector.detectMarkers(small, corners, ids)
             val objectPoints = ArrayList<Point3>()
             val imagePoints = ArrayList<Point>()
             for (k in 0 until ids.rows()) {
@@ -55,8 +64,17 @@ object MarkerSheet {
                 val c = corners[k]
                 for (j in 0 until 4) {
                     val p = c.get(0, j)
-                    imagePoints += Point(p[0], p[1])
+                    imagePoints += Point(p[0] / scale, p[1] / scale)
                 }
+            }
+            if (scale < 1.0 && imagePoints.isNotEmpty()) {
+                val refined = MatOfPoint2f(*imagePoints.toTypedArray())
+                Imgproc.cornerSubPix(
+                    gray, refined, Size(7.0, 7.0), Size(-1.0, -1.0),
+                    TermCriteria(TermCriteria.EPS + TermCriteria.COUNT, 30, 0.01),
+                )
+                val r = refined.toArray()
+                imagePoints.indices.forEach { imagePoints[it] = r[it] }
             }
             val markerCount = objectPoints.size / 4
             if (markerCount < MIN_MARKERS) return null
@@ -80,7 +98,7 @@ object MarkerSheet {
                 val dy = p[i].y - imagePoints[i].y
                 dx * dx + dy * dy
             } / imagePoints.size)
-            if (rms > MAX_RMS_PX) return null
+            if (rms > MAX_RMS_PX * max(1.0, width / 1920.0)) return null
 
             val r = Mat()
             Calib3d.Rodrigues(rvec, r)
@@ -90,6 +108,7 @@ object MarkerSheet {
             return null
         } finally {
             gray.release()
+            if (small !== gray) small.release()
             ids.release()
             corners.forEach { it.release() }
         }
