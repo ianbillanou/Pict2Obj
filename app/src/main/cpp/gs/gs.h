@@ -25,6 +25,7 @@ struct View {
     Camera cam;
     std::vector<uint8_t> rgb;    // width*height*3, already composited on white
     std::vector<uint8_t> alpha;  // width*height
+    bool partial = false;        // close-up: the object may run past the frame
 };
 
 struct Gaussians {
@@ -121,6 +122,8 @@ private:
 };
 
 bool loadModel(const std::string& path, Gaussians& g);
+// Reads a standard 3D Gaussian Splatting .ply (binary little endian, any SH degree; degree > 1 is dropped).
+bool loadPly(const std::string& path, Gaussians& g);
 void render(const Gaussians& g, const Camera& cam, RenderOutput& out, const float bg[3], int threads);
 
 }  // namespace gs

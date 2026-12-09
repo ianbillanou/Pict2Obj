@@ -16,6 +16,8 @@ data class ScanFrame(
     val cy: Float,
     val width: Int,
     val height: Int,
+    /** Close-up photo: the object may be cut by the image border (capture_pass = "close"). */
+    val closeUp: Boolean = false,
 ) {
     val position: FloatArray get() = floatArrayOf(cameraToWorld[3], cameraToWorld[7], cameraToWorld[11])
 
@@ -75,6 +77,7 @@ data class ScanMetadata(
                     cy = f.getDouble("cy").toFloat(),
                     width = f.getInt("w"),
                     height = f.getInt("h"),
+                    closeUp = f.optString("capture_pass") == "close",
                 )
             }.filter { it.image.exists() }
             return ScanMetadata(box, FloatArray(3) { base.getDouble(it).toFloat() }, frames)

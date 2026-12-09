@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pict2obj.R
+import com.pict2obj.recon.SplatQuality
 import com.pict2obj.mesh.MeshViewer
 import com.pict2obj.ui.arphoto.ArMediaSection
 import com.pict2obj.studio.nearest
@@ -210,6 +211,7 @@ private fun Spin(
     var elevation by remember(frames) {
         mutableFloatStateOf(views.map { it.elevationDeg }.sorted()[views.size / 2])
     }
+    var zoom by remember(frames) { mutableFloatStateOf(1f) }
     val current = frames[views.nearest(azimuth, elevation)]
 
     Box(
@@ -219,10 +221,11 @@ private fun Spin(
             .clip(RoundedCornerShape(16.dp))
             .background(Color.White)
             .pointerInput(frames) {
-                detectDragGestures { change, drag ->
-                    change.consume()
-                    azimuth -= drag.x * DEGREES_PER_PX
-                    elevation = (elevation + drag.y * DEGREES_PER_PX)
+                // One finger turns the object, two fingers pinch to zoom.
+                detectTransformGestures { _, pan, gestureZoom, _ ->
+                    zoom = (zoom * gestureZoom).coerceIn(MIN_SPIN_ZOOM, MAX_SPIN_ZOOM)
+                    azimuth -= pan.x * DEGREES_PER_PX / zoom
+                    elevation = (elevation + pan.y * DEGREES_PER_PX / zoom)
                         .coerceIn(elevationRange.start, elevationRange.endInclusive)
                 }
             },
@@ -230,7 +233,12 @@ private fun Spin(
         Image(
             bitmap = current.bitmap,
             contentDescription = stringResource(R.string.scan_spin_description),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoom
+                    scaleY = zoom
+                },
         )
     }
     Spacer(Modifier.height(8.dp))
@@ -261,7 +269,9 @@ private fun Model(uiState: ScanUiState, actions: ScanActions) {
     when (val model = uiState.model) {
         ModelState.None -> {
             Text(stringResource(R.string.scan_model_explain), style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
+            SplatQualityChooser(uiState.splatQuality, actions::selectSplatQuality)
+            Spacer(Modifier.height(16.dp))
             Button(onClick = actions::createModel, modifier = Modifier.fillMaxWidth().height(56.dp)) {
                 Text(stringResource(R.string.scan_model_button), style = MaterialTheme.typography.titleMedium)
             }
@@ -338,6 +348,8 @@ private fun Model(uiState: ScanUiState, actions: ScanActions) {
                     Text(stringResource(R.string.scan_share_ply))
                 }
             }
+            Spacer(Modifier.height(16.dp))
+            SplatQualityChooser(uiState.splatQuality, actions::selectSplatQuality)
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = actions::createModel, enabled = !uiState.isSharing, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.scan_model_redo))
@@ -346,6 +358,8 @@ private fun Model(uiState: ScanUiState, actions: ScanActions) {
         ModelState.Failed -> {
             Text(stringResource(R.string.scan_model_failed), color = MaterialTheme.colorScheme.error)
             Spacer(Modifier.height(16.dp))
+            SplatQualityChooser(uiState.splatQuality, actions::selectSplatQuality)
+            Spacer(Modifier.height(8.dp))
             Button(onClick = actions::createModel) { Text(stringResource(R.string.scan_retry)) }
         }
     }
@@ -435,4 +449,37 @@ private fun shareImages(context: Context, files: List<File>) {
 }
 
 private const val DEGREES_PER_PX = 0.35f
+private const val MIN_SPIN_ZOOM = 0.5f
+private const val MAX_SPIN_ZOOM = 4f
 private const val SHARE_SET_SIZE = 8
+
+/** Quality / time trade-off of the GPU splat. Hidden when the phone trains on the CPU. */
+@Composable
+private fun SplatQualityChooser(selected: SplatQuality?, onSelect: (SplatQuality) -> Unit) {
+    if (selected == null) return
+    Text(stringResource(R.string.scan_splat_quality), style = MaterialTheme.typography.titleSmall)
+    Spacer(Modifier.height(4.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        SplatQuality.entries.forEach { quality ->
+            val label = when (quality) {
+                SplatQuality.Fast -> R.string.scan_splat_fast
+                SplatQuality.Normal -> R.string.scan_splat_normal
+                SplatQuality.Fine -> R.string.scan_splat_fine
+            }
+            FilterChip(
+                selected = quality == selected,
+                onClick = { onSelect(quality) },
+                label = {
+                    Column {
+                        Text(stringResource(label))
+                        Text(
+                            stringResource(R.string.scan_splat_minutes, quality.estimatedMinutes),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}

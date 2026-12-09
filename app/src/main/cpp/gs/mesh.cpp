@@ -68,7 +68,8 @@ Mesh buildMesh(const std::vector<View>& views, const MeshParams& p, int threads)
     auto gridPoint = [&](int i, int j, int k) { return Vec3{origin.x + i * cell, origin.y + j * cell, origin.z + k * cell}; };
 
     // 1. Robust visual hull: a point is inside when nearly all views see it inside the silhouette.
-    // Out-of-frame counts as outside: views are framed around the whole object.
+    // Out-of-frame counts as outside, as views are framed around the whole object; close-ups only
+    // show part of it, so they abstain there (and behind the camera).
     std::vector<float> field(N * N * N, 0.0f);
     const float floorY = p.floorY + 0.5f * cell;
     parallelFor(N * N * N, threads, 512, [&](int idx, int) {
@@ -81,7 +82,9 @@ Mesh buildMesh(const std::vector<View>& views, const MeshParams& p, int threads)
         int count = 0;
         for (const View& v : views) {
             float u, w, z;
-            float a = projectPoint(v.cam, q, u, w, z) ? sampleAlpha(v, u, w) : 0.0f;
+            bool inFront = projectPoint(v.cam, q, u, w, z);
+            if (v.partial && (!inFront || u < 0 || w < 0 || u > v.cam.width - 1 || w > v.cam.height - 1)) continue;
+            float a = inFront ? sampleAlpha(v, u, w) : 0.0f;
             if (count < 256) values[count++] = a;
         }
         if (count == 0) return;

@@ -46,7 +46,7 @@ class Reconstructor {
 
                 val target = studio.objectCenter
                 val distance = SplatCamera.framingDistance(studio.objectRadius * OBJECT_MARGIN)
-                val elevation = studio.views.map { it.elevationDeg }.sorted()[studio.views.size / 2]
+                val elevation = studio.overviews.map { it.elevationDeg }.sorted()[studio.overviews.size / 2]
                 val previewPixels = IntArray(PREVIEW_SIZE * PREVIEW_SIZE)
                 var iteration = 0
                 while (iteration < ITERATIONS) {
@@ -55,7 +55,7 @@ class Reconstructor {
                     splat.step(n)
                     iteration += n
                     val preview = if (iteration % PREVIEW_EVERY == 0 || iteration == ITERATIONS) {
-                        val az = studio.views.first().azimuthDeg + iteration * 360f / ITERATIONS
+                        val az = studio.overviews.first().azimuthDeg + iteration * 360f / ITERATIONS
                         splat.render(SplatCamera.orbit(target, az, elevation, distance, PREVIEW_SIZE), previewPixels)
                         Bitmap.createBitmap(previewPixels, PREVIEW_SIZE, PREVIEW_SIZE, Bitmap.Config.ARGB_8888)
                     } else {
@@ -68,7 +68,7 @@ class Reconstructor {
                 val files = SplatModelFiles.of(scanDir)
                 files.directory.mkdirs()
                 check(splat.save(files.model, files.ply)) { "Saving the model failed" }
-                files.writeInfo(target, distance, elevation, studio.views.first().azimuthDeg)
+                files.writeInfo(target, distance, elevation, studio.overviews.first().azimuthDeg)
                 files
             }
         }

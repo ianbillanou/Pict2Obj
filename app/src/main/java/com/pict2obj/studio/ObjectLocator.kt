@@ -4,9 +4,13 @@ import com.pict2obj.scans.ScanFrame
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-/** Object silhouette in one photo: centre and equivalent-disc radius, in photo pixels. */
-data class Silhouette(val cx: Float, val cy: Float, val radius: Float)
+/**
+ * Object silhouette in one photo, in photo pixels: centre, equivalent-disc radius (robust size
+ * measure) and [extent], the distance from the centre to its farthest pixel (long objects).
+ */
+data class Silhouette(val cx: Float, val cy: Float, val radius: Float, val extent: Float = radius)
 
+/** [radius]: bounding radius of the object (world metres). */
 data class LocatedObject(val center: FloatArray, val radius: Float, val keptFrames: Set<Int>)
 
 /**
@@ -17,6 +21,7 @@ data class LocatedObject(val center: FloatArray, val radius: Float, val keptFram
 object ObjectLocator {
     private const val SIZE_TOLERANCE = 1.6f
     private const val RESIDUAL_TOLERANCE = 2.5f
+    private const val EXTENT_PERCENTILE = 0.8f
 
     fun locate(frames: List<ScanFrame>, silhouettes: List<Silhouette?>): LocatedObject? {
         val radii = silhouettes.mapNotNull { it?.radius }.sorted()
@@ -36,11 +41,14 @@ object ObjectLocator {
         kept = kept.filter { residuals.getValue(it) <= RESIDUAL_TOLERANCE * medianResidual + 1f }
         if (kept.size < 3) return null
         val refined = triangulate(frames, silhouettes, kept) ?: return null
+        // Bounding radius: a long object (shoe) looks long only from some sides, so a high
+        // percentile of the per-photo extents is used rather than the median.
         val sizes = kept.mapNotNull { i ->
             val depth = frames[i].project(refined)?.get(2) ?: return@mapNotNull null
-            silhouettes[i]!!.radius * depth / frames[i].fx
+            silhouettes[i]!!.extent * depth / frames[i].fx
         }.sorted()
-        return LocatedObject(refined, sizes[sizes.size / 2], kept.toSet())
+        if (sizes.isEmpty()) return null
+        return LocatedObject(refined, sizes[(sizes.size * EXTENT_PERCENTILE).toInt().coerceAtMost(sizes.size - 1)], kept.toSet())
     }
 
     private fun triangulate(frames: List<ScanFrame>, silhouettes: List<Silhouette?>, indices: List<Int>): FloatArray? {

@@ -1,4 +1,5 @@
 #include <android/log.h>
+#include <dlfcn.h>
 #include <jni.h>
 
 #include <cstring>
@@ -60,7 +61,9 @@ JNIEXPORT jlong JNICALL Java_com_pict2obj_recon_NativeSplat_nativeCreateTrainer(
 
 JNIEXPORT jlong JNICALL Java_com_pict2obj_recon_NativeSplat_nativeLoad(JNIEnv* env, jclass, jstring path) {
     auto* h = new Handle();
-    if (!gs::loadModel(str(env, path), h->viewOnly)) {
+    const std::string file = str(env, path);
+    const bool ply = file.size() > 4 && file.compare(file.size() - 4, 4, ".ply") == 0;
+    if (!(ply ? gs::loadPly(file, h->viewOnly) : gs::loadModel(file, h->viewOnly))) {
         delete h;
         return 0;
     }
@@ -131,18 +134,19 @@ JNIEXPORT void JNICALL Java_com_pict2obj_recon_NativeSplat_nativeRelease(JNIEnv*
 }
 
 // views: ARGB int arrays (alpha = mask), all size×size. cameras: 18 floats per view (R, t, A).
-// params: object centre xyz, radius, floor height.
+// params: object centre xyz, radius, floor height, then one close-up flag per view.
 JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params,
     jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jstring glbPath) {
     const int count = env->GetArrayLength(pixels);
     std::vector<float> cams(count * 18);
     env->GetFloatArrayRegion(cameras, 0, count * 18, cams.data());
-    float p[5];
-    env->GetFloatArrayRegion(params, 0, 5, p);
+    std::vector<float> p(env->GetArrayLength(params), 0.0f);
+    env->GetFloatArrayRegion(params, 0, static_cast<jsize>(p.size()), p.data());
     std::vector<gs::View> views(count);
     for (int v = 0; v < count; ++v) {
         gs::View& view = views[v];
+        view.partial = 5 + v < static_cast<int>(p.size()) && p[5 + v] > 0.5f;
         std::memcpy(view.cam.R, &cams[v * 18], 9 * sizeof(float));
         std::memcpy(view.cam.t, &cams[v * 18 + 9], 3 * sizeof(float));
         std::memcpy(view.cam.A, &cams[v * 18 + 12], 6 * sizeof(float));
@@ -206,6 +210,72 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     }
     if (!gs::writeGlb(mesh, mp.floorY, str(env, glbPath))) return 0;
     return static_cast<jint>(mesh.position.size());
+}
+
+// --- GPU Gaussian Splatting (Brush, libpict2obj_brush.so, loaded on demand) ---
+
+struct BrushOptions {
+    uint32_t steps, maxResolution, maxSplats, shDegree;
+};
+using BrushProgress = int32_t (*)(uint32_t iter, uint32_t splats, void* user);
+using BrushTrainFn = int32_t (*)(const char*, const char*, const char*, BrushOptions, BrushProgress, void*);
+
+static BrushTrainFn brushTrain() {
+    static BrushTrainFn fn = []() -> BrushTrainFn {
+        void* lib = dlopen("libpict2obj_brush.so", RTLD_NOW);
+        if (!lib) {
+            __android_log_print(ANDROID_LOG_ERROR, "Pict2Obj", "Brush unavailable: %s", dlerror());
+            return nullptr;
+        }
+        return reinterpret_cast<BrushTrainFn>(dlsym(lib, "pict2obj_brush_train"));
+    }();
+    return fn;
+}
+
+struct BrushContext {
+    JavaVM* vm;
+    jobject listener;
+    jmethodID method;
+};
+
+static int32_t brushProgress(uint32_t iter, uint32_t splats, void* user) {
+    auto* ctx = static_cast<BrushContext*>(user);
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (ctx->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (ctx->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return 1;
+        attached = true;
+    }
+    jboolean keepGoing = env->CallBooleanMethod(ctx->listener, ctx->method, static_cast<jint>(iter), static_cast<jint>(splats));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        keepGoing = JNI_FALSE;
+    }
+    if (attached) ctx->vm->DetachCurrentThread();
+    return keepGoing ? 1 : 0;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_pict2obj_recon_BrushTrainer_nativeAvailable(JNIEnv*, jclass) {
+    return brushTrain() != nullptr;
+}
+
+// options = steps, max resolution, max splats, SH degree. Returns 0 ok, 1 error, 2 cancelled, 3 unavailable.
+JNIEXPORT jint JNICALL Java_com_pict2obj_recon_BrushTrainer_nativeTrain(
+    JNIEnv* env, jclass, jstring dataset, jstring exportDir, jstring exportName, jintArray options, jobject listener) {
+    BrushTrainFn fn = brushTrain();
+    if (!fn) return 3;
+    jint o[4];
+    env->GetIntArrayRegion(options, 0, 4, o);
+    BrushContext ctx{};
+    env->GetJavaVM(&ctx.vm);
+    ctx.listener = listener;
+    jclass cls = env->GetObjectClass(listener);
+    ctx.method = env->GetMethodID(cls, "onProgress", "(II)Z");
+    env->DeleteLocalRef(cls);
+    if (!ctx.method) return 1;
+    BrushOptions opts{static_cast<uint32_t>(o[0]), static_cast<uint32_t>(o[1]), static_cast<uint32_t>(o[2]), static_cast<uint32_t>(o[3])};
+    const std::string d = str(env, dataset), e = str(env, exportDir), n = str(env, exportName);
+    return fn(d.c_str(), e.c_str(), n.c_str(), opts, brushProgress, &ctx);
 }
 
 }  // extern "C"

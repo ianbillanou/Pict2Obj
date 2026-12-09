@@ -20,6 +20,7 @@ class MeshBuilder {
         val dir = StudioViews.directory(scanDir)
         val pixels = mutableListOf<IntArray>()
         val cameras = mutableListOf<SplatCamera>()
+        val closeUps = mutableListOf<Boolean>()
         val textureViews = mutableListOf<NativeMesh.TextureView>()
         studio.views.forEach { view ->
             ensureActive()
@@ -29,6 +30,7 @@ class MeshBuilder {
             val argb = loadView(image, mask) ?: return@forEach
             pixels += argb
             cameras += SplatCamera.forStudioView(frame, view, studio.size, SIZE)
+            closeUps += view.closeUp
             textureViews += NativeMesh.TextureView(
                 image, mask, SplatCamera.forStudioView(frame, view, studio.size, studio.size),
             )
@@ -37,7 +39,7 @@ class MeshBuilder {
         val files = MeshFiles.of(scanDir)
         files.directory.mkdirs()
         val vertices = NativeMesh.build(
-            pixels, cameras, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1], files.glb,
+            pixels, cameras, closeUps, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1], files.glb,
         )
         check(vertices > 0) { "Mesh is empty" }
         files.glb

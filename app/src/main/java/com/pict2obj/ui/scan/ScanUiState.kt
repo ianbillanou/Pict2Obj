@@ -2,6 +2,7 @@ package com.pict2obj.ui.scan
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
+import com.pict2obj.recon.SplatQuality
 import com.pict2obj.studio.StudioView
 
 @Immutable
@@ -49,4 +50,6 @@ data class ScanUiState(
     val tab: ScanTab = ScanTab.Photos,
     val modelFrame: ImageBitmap? = null,
     val isSharing: Boolean = false,
+    /** Null when the phone cannot train on its GPU: the CPU trainer is used, without choice. */
+    val splatQuality: SplatQuality? = null,
 )
