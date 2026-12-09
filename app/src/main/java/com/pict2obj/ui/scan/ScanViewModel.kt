@@ -222,7 +222,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                     _uiState.update { it.copy(model = ModelState.Training(p.iteration, p.total, p.elapsedMs, lastPreview)) }
                 }
                 val onGpu = quality != null && try {
-                    BrushTrainer().train(scanDir, quality, onProgress)
+                    BrushTrainer(getApplication()).train(scanDir, quality, onProgress)
                     true
                 } catch (e: CancellationException) {
                     throw e

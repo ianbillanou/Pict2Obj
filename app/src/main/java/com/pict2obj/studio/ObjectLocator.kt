@@ -22,6 +22,9 @@ object ObjectLocator {
     private const val SIZE_TOLERANCE = 1.6f
     private const val RESIDUAL_TOLERANCE = 2.5f
     private const val EXTENT_PERCENTILE = 0.8f
+    private const val CLEAN_TOLERANCE = 1.25f
+    /** Bounding radius at most this many times the equivalent-disc radius (long shoe ≈ 1.5). */
+    private const val MAX_ELONGATION = 1.7f
 
     fun locate(frames: List<ScanFrame>, silhouettes: List<Silhouette?>): LocatedObject? {
         val radii = silhouettes.mapNotNull { it?.radius }.sorted()
@@ -42,13 +45,19 @@ object ObjectLocator {
         if (kept.size < 3) return null
         val refined = triangulate(frames, silhouettes, kept) ?: return null
         // Bounding radius: a long object (shoe) looks long only from some sides, so a high
-        // percentile of the per-photo extents is used rather than the median.
-        val sizes = kept.mapNotNull { i ->
+        // percentile of the per-photo extents is used rather than the median. Silhouettes that
+        // kept a piece of the support (marker sheet) are much larger than the typical one: they
+        // are left out, and the result stays within a plausible elongation of the typical size.
+        val metric = kept.mapNotNull { i ->
             val depth = frames[i].project(refined)?.get(2) ?: return@mapNotNull null
-            silhouettes[i]!!.extent * depth / frames[i].fx
-        }.sorted()
-        if (sizes.isEmpty()) return null
-        return LocatedObject(refined, sizes[(sizes.size * EXTENT_PERCENTILE).toInt().coerceAtMost(sizes.size - 1)], kept.toSet())
+            val s = silhouettes[i]!!
+            (s.radius * depth / frames[i].fx) to (s.extent * depth / frames[i].fx)
+        }
+        if (metric.isEmpty()) return null
+        val typical = metric.map { it.first }.sorted()[metric.size / 2]
+        val extents = metric.filter { it.first <= typical * CLEAN_TOLERANCE }.map { it.second }.sorted()
+        val extent = if (extents.isEmpty()) typical else extents[(extents.size * EXTENT_PERCENTILE).toInt().coerceAtMost(extents.size - 1)]
+        return LocatedObject(refined, extent.coerceIn(typical, typical * MAX_ELONGATION), kept.toSet())
     }
 
     private fun triangulate(frames: List<ScanFrame>, silhouettes: List<Silhouette?>, indices: List<Int>): FloatArray? {

@@ -1,17 +1,31 @@
 package com.pict2obj.recon
 
+import android.app.ActivityManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.util.Log
 import com.pict2obj.scans.ScanMetadata
 import com.pict2obj.studio.StudioViews
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -29,7 +43,8 @@ enum class SplatQuality(val steps: Int, val resolution: Int, val maxSplats: Int,
  * GPU). The cut-out views become a Nerfstudio dataset (RGBA images, alpha = mask); each view's
  * camera is the photo camera followed by its 2D framing (in-plane rotation, scale, crop).
  */
-class BrushTrainer {
+class BrushTrainer(context: Context) {
+    private val appContext = context.applicationContext
 
     suspend fun train(scanDir: File, quality: SplatQuality, onProgress: (TrainingProgress) -> Unit): SplatModelFiles =
         withContext(Dispatchers.Default) {
@@ -45,13 +60,17 @@ class BrushTrainer {
             val files = SplatModelFiles.of(scanDir)
             files.delete()
             files.directory.mkdirs()
-            val context = coroutineContext
             val options = intArrayOf(quality.steps, quality.resolution, quality.maxSplats, SH_DEGREE)
-            val result = nativeTrain(dataset.path, files.directory.path, files.ply.name, options) { iteration, splats ->
-                onProgress(TrainingProgress(iteration, quality.steps, splats, System.currentTimeMillis() - start, null))
-                context.isActive
+            val result = try {
+                runInService(dataset.path, files.directory.path, files.ply.name, options) { iteration, splats ->
+                    onProgress(TrainingProgress(iteration, quality.steps, splats, System.currentTimeMillis() - start, null))
+                }
+            } catch (e: GpuProcessDiedException) {
+                writeCrashReport(scanDir)
+                throw e
+            } finally {
+                dataset.deleteRecursively()
             }
-            dataset.deleteRecursively()
             ensureActive()
             check(result == 0 && files.ply.exists()) { "GPU training failed ($result)" }
 
@@ -164,13 +183,92 @@ class BrushTrainer {
         return true
     }
 
+    /** Trains in [BrushService]'s process; returns the native result code. */
+    private suspend fun runInService(
+        dataset: String,
+        exportDir: String,
+        exportName: String,
+        options: IntArray,
+        onProgress: (iteration: Int, splats: Int) -> Unit,
+    ): Int {
+        val main = Handler(Looper.getMainLooper())
+        var service: Messenger? = null
+        var connection: ServiceConnection? = null
+        try {
+            return suspendCancellableCoroutine { continuation ->
+                fun died(cause: Throwable?) {
+                    if (continuation.isActive) continuation.resumeWithException(GpuProcessDiedException(cause))
+                }
+                val replies = Messenger(
+                    Handler(Looper.getMainLooper()) { msg ->
+                        when (msg.what) {
+                            BrushService.MSG_PROGRESS -> onProgress(msg.arg1, msg.arg2)
+                            BrushService.MSG_DONE -> if (continuation.isActive) continuation.resume(msg.arg1)
+                        }
+                        true
+                    },
+                )
+                val conn = object : ServiceConnection {
+                    override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                        val messenger = Messenger(binder)
+                        service = messenger
+                        val train = Message.obtain(null, BrushService.MSG_TRAIN).apply {
+                            replyTo = replies
+                            data = Bundle().apply {
+                                putString(BrushService.KEY_DATASET, dataset)
+                                putString(BrushService.KEY_EXPORT_DIR, exportDir)
+                                putString(BrushService.KEY_EXPORT_NAME, exportName)
+                                putIntArray(BrushService.KEY_OPTIONS, options)
+                            }
+                        }
+                        runCatching { messenger.send(train) }.onFailure { died(it) }
+                    }
+
+                    override fun onServiceDisconnected(name: ComponentName) = died(null)
+
+                    override fun onBindingDied(name: ComponentName) = died(null)
+                }
+                connection = conn
+                val intent = Intent(appContext, BrushService::class.java)
+                if (!appContext.bindService(intent, conn, Context.BIND_AUTO_CREATE)) {
+                    continuation.resumeWithException(IllegalStateException("GPU service unavailable"))
+                }
+                continuation.invokeOnCancellation {
+                    main.post { runCatching { service?.send(Message.obtain(null, BrushService.MSG_CANCEL)) } }
+                }
+            }
+        } finally {
+            connection?.let { conn -> main.post { runCatching { appContext.unbindService(conn) } } }
+        }
+    }
+
+    /** Saves why the GPU process died (Android 11+) next to the scan, to be shared with it. */
+    private fun writeCrashReport(scanDir: File) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        runCatching {
+            val am = appContext.getSystemService(ActivityManager::class.java)
+            val process = appContext.packageName + BrushService.PROCESS_SUFFIX
+            val exit = am.getHistoricalProcessExitReasons(appContext.packageName, 0, 10)
+                .firstOrNull { it.processName == process } ?: return
+            val trace = runCatching { exit.traceInputStream?.use { it.readBytes() } }.getOrNull()
+            File(scanDir, CRASH_REPORT).writeText(
+                "time=${exit.timestamp} reason=${exit.reason} status=${exit.status}\n" +
+                    "description=${exit.description}\n" +
+                    (trace?.let { String(it, Charsets.ISO_8859_1).take(MAX_TRACE_CHARS) } ?: "no trace") + "\n",
+            )
+        }.onFailure { Log.w(TAG, "No crash report", it) }
+    }
+
     /** Called from native code after training steps; return false to stop. */
     fun interface ProgressListener {
         fun onProgress(iteration: Int, splats: Int): Boolean
     }
 
     companion object {
+        private const val TAG = "BrushTrainer"
         private const val SH_DEGREE = 1
+        const val CRASH_REPORT = "gpu_crash.txt"
+        private const val MAX_TRACE_CHARS = 60_000
         private const val INIT_PLY = "init.ply"
         private const val INIT_POINTS = 20_000
 
@@ -181,9 +279,16 @@ class BrushTrainer {
         /** True when the GPU trainer library is present on this phone. */
         val available: Boolean by lazy { runCatching { nativeAvailable() }.getOrDefault(false) }
 
+        /** Runs Brush on the calling thread (inside [BrushService]'s process). */
+        fun trainNative(dataset: String, exportDir: String, exportName: String, options: IntArray, listener: ProgressListener): Int =
+            nativeTrain(dataset, exportDir, exportName, options, listener)
+
         @JvmStatic private external fun nativeAvailable(): Boolean
         @JvmStatic private external fun nativeTrain(
             dataset: String, exportDir: String, exportName: String, options: IntArray, listener: ProgressListener,
         ): Int
     }
 }
+
+/** The GPU training process stopped without answering (crash in the driver or in Brush). */
+class GpuProcessDiedException(cause: Throwable?) : Exception("GPU training process died", cause)

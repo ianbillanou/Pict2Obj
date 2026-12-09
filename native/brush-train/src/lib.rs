@@ -69,6 +69,8 @@ pub unsafe extern "C" fn pict2obj_brush_train(
 
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
+            // Android worker threads get small stacks by default; Brush's futures are large.
+            .thread_stack_size(16 << 20)
             .build()
             .expect("tokio runtime")
             .block_on(async move {
