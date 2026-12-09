@@ -3,6 +3,9 @@ package com.pict2obj.ui.home
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pict2obj.R
+import com.pict2obj.scans.ScanImporter
 import com.pict2obj.scans.ScanSummary
 import java.io.File
 
@@ -70,13 +74,25 @@ fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, onOpenSettin
                 when (effect) {
                     is HomeEffect.ShareZip -> shareZip(context, effect.file)
                     is HomeEffect.OpenSheet -> openPdf(context, effect.file)
+                    is HomeEffect.Imported -> Toast.makeText(context, importMessage(context, effect.result), Toast.LENGTH_LONG).show()
+                    is HomeEffect.ImportFailed -> Toast.makeText(
+                        context,
+                        if (effect.notAScan) R.string.home_import_failed else R.string.home_import_error,
+                        Toast.LENGTH_LONG,
+                    ).show()
                 }
             }
         }
     }
 
+    // Any file type: zips come with several MIME types depending on the app that saved them.
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(viewModel::importScan)
+    }
+
     HomeContent(
         uiState = uiState,
+        onImport = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*")) },
         onNewScan = onNewScan,
         onOpenSheet = viewModel::openMarkerSheet,
         onOpenSettings = onOpenSettings,
@@ -93,6 +109,7 @@ private fun HomeContent(
     onNewScan: () -> Unit,
     onOpenSheet: () -> Unit,
     onOpenSettings: () -> Unit,
+    onImport: () -> Unit,
     onOpen: (String) -> Unit,
     onShare: (ScanSummary) -> Unit,
     onDelete: (ScanSummary) -> Unit,
@@ -118,6 +135,9 @@ private fun HomeContent(
             }
             TextButton(onClick = onOpenSheet, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.home_marker_sheet))
+            }
+            TextButton(onClick = onImport, enabled = !uiState.importing, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(if (uiState.importing) R.string.home_importing else R.string.home_import))
             }
             TextButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.settings_open))
@@ -189,6 +209,13 @@ private fun ScanCard(
             Column(modifier = Modifier.padding(start = 12.dp).weight(1f)) {
                 Text(scan.id.removePrefix("scan_"), style = MaterialTheme.typography.titleSmall)
                 Text(stringResource(R.string.home_photos, scan.photoCount), style = MaterialTheme.typography.bodySmall)
+                if (scan.fromPc) {
+                    Text(
+                        stringResource(R.string.home_from_pc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Row {
                     TextButton(onClick = onOpen) { Text(stringResource(R.string.home_open)) }
                     TextButton(onClick = onShare, enabled = !isSharing) {
@@ -199,6 +226,12 @@ private fun ScanCard(
             }
         }
     }
+}
+
+private fun importMessage(context: Context, result: ScanImporter.Result): String {
+    val name = result.scanId.removePrefix("scan_")
+    val base = context.getString(if (result.updated) R.string.home_import_updated else R.string.home_import_added, name)
+    return if (result.hasObject || result.hasSplat) base else base + " " + context.getString(R.string.home_import_no_3d)
 }
 
 private fun shareZip(context: Context, file: File) {

@@ -1,12 +1,12 @@
 package com.pict2obj.mesh
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
 import android.opengl.Matrix
 import com.pict2obj.render.GlUtil
+import com.pict2obj.render.TextureDecode
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.microedition.khronos.egl.EGLConfig
@@ -57,7 +57,7 @@ class MeshRenderer(private val mesh: GlbMesh) : GLSurfaceView.Renderer {
             GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, it.capacity(), it, GLES20.GL_STATIC_DRAW)
         }
         mesh.texture?.let { encoded ->
-            BitmapFactory.decodeByteArray(encoded, 0, encoded.size)?.let { bitmap ->
+            TextureDecode.decode(encoded)?.let { bitmap ->
                 val ids = IntArray(1)
                 GLES20.glGenTextures(1, ids, 0)
                 textureId = ids[0]
