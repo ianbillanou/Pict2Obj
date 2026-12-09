@@ -15,6 +15,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import com.pict2obj.capture.BoxShape
+import com.pict2obj.capture.CaptureBox
 import com.pict2obj.scans.ScanFrame
 import com.pict2obj.scans.ScanMetadata
 import kotlinx.coroutines.CancellationException
@@ -66,14 +67,15 @@ class CutoutProcessor(context: Context) {
             }
             val total = meta.frames.size * 2
             // Pass 1: framed on the capture box, only to find the object's silhouette.
-            val boxCenter = meta.boxCenter
+            val searchBox = tall(meta.box)
+            val boxCenter = searchBox.center(meta.boxBase)
             val silhouettes = meta.frames.mapIndexed { i, frame ->
                 ensureActive()
                 onProgress(CutoutProgress.Frame(i, total))
                 // Close-ups may show only part of the object: no use to locate it.
                 if (frame.closeUp) return@mapIndexed null
                 val pc = frame.project(boxCenter) ?: return@mapIndexed null
-                val framing = framing(frame, boxCenter, pc[0], pc[1], frame.fx * meta.box.boundingRadius / pc[2], PASS1_SIZE)
+                val framing = framing(frame, boxCenter, pc[0], pc[1], frame.fx * searchBox.boundingRadius / pc[2], PASS1_SIZE)
                     ?: return@mapIndexed null
                 segment(meta, frame, framing, PASS1_SIZE, Region.Box)?.let { (view, alpha) ->
                     view.recycle()
@@ -335,10 +337,11 @@ class CutoutProcessor(context: Context) {
 
     /**
      * Outline of the capture shape (cuboid or dome) in photo pixels: convex hull of its projected
-     * points. Null when part of it is behind the camera.
+     * points. Null when part of it is behind the camera. The shape is made at least as tall as it
+     * is wide: a tall object (bottle) often sticks out of a dome, whose height is only its radius.
      */
     private fun shapeOutline(meta: ScanMetadata, frame: ScanFrame): List<FloatArray>? {
-        val box = meta.box
+        val box = tall(meta.box)
         val base = meta.boxBase
         val points = when (box.shape) {
             BoxShape.Cuboid -> box.corners(base)
@@ -360,6 +363,9 @@ class CutoutProcessor(context: Context) {
         }
         return convexHull(points.map { frame.project(it) ?: return null })
     }
+
+    /** The capture shape made at least as tall as it is wide, to search for the object in. */
+    private fun tall(box: CaptureBox) = box.copy(height = maxOf(box.height, box.width, box.depth))
 
     /** Andrew's monotone chain on the (u, v) of the points. */
     private fun convexHull(points: List<FloatArray>): List<FloatArray> {
