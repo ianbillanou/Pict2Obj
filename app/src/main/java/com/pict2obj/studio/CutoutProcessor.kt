@@ -317,6 +317,11 @@ class CutoutProcessor(context: Context) {
                 if (hull[i]) ((c - EDGE_LOW) / (EDGE_HIGH - EDGE_LOW)).coerceIn(0f, 1f) else 0f
             }
         }
+        meta.worldFromSheet?.let { sheet ->
+            val pixels = IntArray(size * size)
+            view.getPixels(pixels, 0, size, 0, 0, size, size)
+            SheetFilter.apply(alpha, pixels, size, matrix, frame, sheet, located?.let { SheetFilter.Sphere(it.center, it.radius) })
+        }
         keepMainParts(alpha, size)
         return view to alpha
     }

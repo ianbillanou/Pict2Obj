@@ -27,7 +27,7 @@ sealed interface ModelState {
         val elapsedMs: Long,
         val preview: ImageBitmap?,
     ) : ModelState {
-        val remainingMs: Long? get() = if (iteration < total / 20) null else elapsedMs * (total - iteration) / iteration
+        val remainingMs: Long? get() = if (iteration <= 0 || iteration < total / 20) null else elapsedMs * (total - iteration) / iteration
     }
     data object Ready : ModelState
     data object Failed : ModelState
