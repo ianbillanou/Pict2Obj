@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.update
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
@@ -151,7 +152,11 @@ class CaptureEngine(
     @Volatile private var pass = CapturePass.Overview
     private var surface: SurfaceCoverage? = null
     val sectors: List<CoverageModel.Sector> get() = coverage.sectors
+    // io only grabs the full-resolution frame (fast) so the next shot can trigger right away;
+    // saver does the slow part (quality check, sheet detection, JPEG) in order.
     private val io = Executors.newSingleThreadExecutor()
+    private val saver = Executors.newSingleThreadExecutor()
+    private val savesPending = AtomicInteger(0)
     private var writer: ScanWriter? = null
     private val shotInFlight = AtomicBoolean(false)
     private var lastShotTimeNs = 0L
@@ -223,7 +228,10 @@ class CaptureEngine(
 
     fun close() {
         pause()
-        io.execute { writer?.finish() }
+        io.execute {
+            saver.execute { writer?.finish() }
+            saver.shutdown()
+        }
         io.shutdown()
         tracker.shutdown()
         session?.close()
@@ -296,7 +304,7 @@ class CaptureEngine(
 
     fun finish() {
         phase = CapturePhase.Finished
-        io.execute { writer?.finish() }
+        io.execute { saver.execute { writer?.finish() } }
         _state.update { it.copy(phase = CapturePhase.Finished, guidance = Guidance.Finished) }
     }
 
@@ -528,14 +536,24 @@ class CaptureEngine(
             // Close range: nearer than the whole-object view, but not inside the focus limit.
             val overviewDistance = b.boundingRadius / sin(0.9f * halfFovRad)
             val near = b.boundingRadius + MIN_FOCUS_M
-            val far = max(0.75f * overviewDistance, near + 0.12f)
+            val far = max(0.85f * overviewDistance, near + 0.15f)
             val status = when {
                 distance < near -> DistanceStatus.TooClose
                 distance > far -> DistanceStatus.TooFar
                 else -> DistanceStatus.Good
             }
             publishDistance(status, distance, near..far)
-            contributions = cover.contributions(b.toLocal(camPos, base), b.toLocalVector(forward), halfFovRad, far)
+            val x = pose.xAxis
+            val y = pose.yAxis
+            contributions = cover.contributions(
+                camera = b.toLocal(camPos, base),
+                forward = b.toLocalVector(forward),
+                right = b.toLocalVector(x),
+                up = b.toLocalVector(y),
+                tanHalfX = dims[0] / 2f / focal[0],
+                tanHalfY = dims[1] / 2f / focal[1],
+                maxDistance = far + b.boundingRadius,
+            )
             drawSurface(base, b, cover, camPos, contributions)
             guidance = when {
                 elevationDeg < 3f -> Guidance.RaisePhone
@@ -551,7 +569,7 @@ class CaptureEngine(
 
         val cooledDown = frame.timestamp - lastShotTimeNs > MIN_SHOT_INTERVAL_NS
         val manual = manualShotRequested
-        if ((guidance == Guidance.HoldStill || manual) && cooledDown && !shotInFlight.get()) {
+        if ((guidance == Guidance.HoldStill || manual) && cooledDown && !shotInFlight.get() && savesPending.get() < MAX_PENDING_SAVES) {
             manualShotRequested = false
             takeShot(frame, camera, sector?.takeUnless { coverage.isFilled(it) }, contributions)
         }
@@ -575,7 +593,7 @@ class CaptureEngine(
         contributions: List<SurfaceCoverage.Contribution>,
     ) {
         val counts = cover.counts()
-        val dotSize = max(viewportWidth / 45f, 14f)
+        val dotSize = max(viewportWidth / 26f, 24f)
         batch.clear()
         cover.patches.forEachIndexed { i, patch ->
             val world = b.toWorld(patch.position, base)
@@ -666,59 +684,73 @@ class CaptureEngine(
 
         shotInFlight.set(true)
         lastShotTimeNs = timestamp
+        // Count the views now so the dots update at once and the next shot aims elsewhere;
+        // withdrawn below if the photo is rejected.
+        surface?.commit(contributions)
+        savesPending.incrementAndGet()
         io.execute {
-            try {
-                // Prefer the full-resolution frame with the same sensor timestamp; same field of
-                // view as ARCore's image, so intrinsics scale with the width ratio.
-                val full = if (sharedCamera) highRes.take(timestamp) else null
-                val nv21 = full?.nv21 ?: cpuNv21
-                val width = full?.width ?: cpuWidth
-                val height = full?.height ?: cpuHeight
-                val intrinsics = if (full != null) cpuIntrinsics.scaled(full.width.toFloat() / cpuWidth) else cpuIntrinsics
-
-                val report = ImageQuality.analyze(nv21, width, height)
-                val issue = qualityIssue(report, full != null)
-                if (issue != null) {
-                    _state.update { it.copy(lastIssue = issue) }
-                    _events.trySend(CaptureEvent.PhotoRejected(issue))
-                } else {
-                    val sheet = MarkerSheet.locate(nv21, width, height, intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy)
-                    target.addFrame(
-                        nv21, width, height, objectRelative, sheet, rawCameraToWorld, anchorMatrix,
-                        intrinsics, report.sharpness, sector, timestamp,
-                        pass = if (shotPass == CapturePass.Overview) "overview" else "close",
-                        imageSource = if (full != null) "full_resolution" else "arcore_cpu",
-                    )
-                    (if (full != null) acceptedSharpnessFull else acceptedSharpness) += report.sharpness
-                    sector?.let { coverage.markFilled(it) }
-                    surface?.commit(contributions)
-                    val overviewDone = coverage.filledCount() >= coverage.size * OVERVIEW_DONE_FRACTION
-                    if (shotPass == CapturePass.Overview && overviewDone) {
-                        pass = CapturePass.Close
-                    }
-                    _state.update {
-                        it.copy(
-                            photoCount = target.frameCount,
-                            sheetPhotoCount = target.sheetFrameCount,
-                            filledSectors = coverage.filledCount(),
-                            coverage = coverage.snapshot().toList(),
-                            surfaceProgress = surface?.progress() ?: 0f,
-                            pass = pass,
-                            imageSize = "${width}×$height",
-                            lastIssue = null,
-                        )
-                    }
-                    _events.trySend(CaptureEvent.PhotoTaken)
-                }
+            // Prefer the full-resolution frame with the same sensor timestamp; same field of
+            // view as ARCore's image, so intrinsics scale with the width ratio.
+            val full = try {
+                if (sharedCamera) highRes.take(timestamp) else null
             } catch (e: Exception) {
-                Log.e(TAG, "Saving photo failed", e)
+                Log.w(TAG, "Full-resolution grab failed", e)
+                null
             } finally {
                 shotInFlight.set(false)
+            }
+            saver.execute {
+                try {
+                    val nv21 = full?.nv21 ?: cpuNv21
+                    val width = full?.width ?: cpuWidth
+                    val height = full?.height ?: cpuHeight
+                    val intrinsics = if (full != null) cpuIntrinsics.scaled(full.width.toFloat() / cpuWidth) else cpuIntrinsics
+
+                    val report = ImageQuality.analyze(nv21, width, height)
+                    val issue = qualityIssue(report, full != null)
+                    if (issue != null) {
+                        surface?.withdraw(contributions)
+                        _state.update { it.copy(lastIssue = issue, surfaceProgress = surface?.progress() ?: 0f) }
+                        _events.trySend(CaptureEvent.PhotoRejected(issue))
+                    } else {
+                        val sheet = MarkerSheet.locate(nv21, width, height, intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy)
+                        target.addFrame(
+                            nv21, width, height, objectRelative, sheet, rawCameraToWorld, anchorMatrix,
+                            intrinsics, report.sharpness, sector, timestamp,
+                            pass = if (shotPass == CapturePass.Overview) "overview" else "close",
+                            imageSource = if (full != null) "full_resolution" else "arcore_cpu",
+                        )
+                        (if (full != null) acceptedSharpnessFull else acceptedSharpness) += report.sharpness
+                        sector?.let { coverage.markFilled(it) }
+                        val overviewDone = coverage.filledCount() >= coverage.size * OVERVIEW_DONE_FRACTION
+                        if (shotPass == CapturePass.Overview && overviewDone) {
+                            pass = CapturePass.Close
+                        }
+                        _state.update {
+                            it.copy(
+                                photoCount = target.frameCount,
+                                sheetPhotoCount = target.sheetFrameCount,
+                                filledSectors = coverage.filledCount(),
+                                coverage = coverage.snapshot().toList(),
+                                surfaceProgress = surface?.progress() ?: 0f,
+                                pass = pass,
+                                imageSize = "${width}×$height",
+                                lastIssue = null,
+                            )
+                        }
+                        _events.trySend(CaptureEvent.PhotoTaken)
+                    }
+                } catch (e: Exception) {
+                    surface?.withdraw(contributions)
+                    Log.e(TAG, "Saving photo failed", e)
+                } finally {
+                    savesPending.decrementAndGet()
+                }
             }
         }
     }
 
-    /** Runs on [io]. Sharpness threshold adapts to this scene: it is relative to accepted photos. */
+    /** Runs on [saver]. Sharpness threshold adapts to this scene: it is relative to accepted photos. */
     private fun qualityIssue(report: QualityReport, fullResolution: Boolean): QualityIssue? {
         // Sharpness scales with resolution, so each image source keeps its own reference.
         val median = (if (fullResolution) acceptedSharpnessFull else acceptedSharpness).sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }
@@ -841,6 +873,7 @@ class CaptureEngine(
         const val SPEED_SMOOTHING_S = 0.2f
         const val MIN_SHARPNESS = 10.0
         const val MIN_FOCUS_M = 0.12f
+        const val MAX_PENDING_SAVES = 3
         const val OVERVIEW_DONE_FRACTION = 0.9f
 
         val COLOR_PLANE = floatArrayOf(1f, 1f, 1f, 0.25f)
