@@ -16,6 +16,7 @@ import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import com.pict2obj.capture.BoxShape
 import com.pict2obj.capture.CaptureBox
+import com.pict2obj.scans.DebugReport
 import com.pict2obj.scans.ScanFrame
 import com.pict2obj.scans.ScanMetadata
 import kotlinx.coroutines.CancellationException
@@ -66,23 +67,39 @@ class CutoutProcessor(context: Context) {
                 mkdirs()
             }
             val total = meta.frames.size * 2
+            val started = System.currentTimeMillis()
+            DebugReport.event(
+                scanDir,
+                "Cutout v${StudioViews.VERSION}: start, simplified=$simplified, photos=${meta.frames.size} " +
+                    "(close-ups ${meta.frames.count { it.closeUp }}), box=${meta.box}",
+            )
             // Pass 1: framed on the capture box, only to find the object's silhouette.
             val searchBox = tall(meta.box)
             val boxCenter = searchBox.center(meta.boxBase)
             val silhouettes = meta.frames.mapIndexed { i, frame ->
                 ensureActive()
                 onProgress(CutoutProgress.Frame(i, total))
-                // Close-ups may show only part of the object: no use to locate it.
-                if (frame.closeUp) return@mapIndexed null
+                // Close-ups count too (the object fills them, so the support is rarely kept), but
+                // only when the object lies entirely inside the photo (see [silhouette]).
                 val pc = frame.project(boxCenter) ?: return@mapIndexed null
                 val framing = framing(frame, boxCenter, pc[0], pc[1], frame.fx * searchBox.boundingRadius / pc[2], PASS1_SIZE)
                     ?: return@mapIndexed null
                 segment(meta, frame, framing, PASS1_SIZE, Region.Box)?.let { (view, alpha) ->
                     view.recycle()
-                    silhouette(alpha, framing, PASS1_SIZE)
+                    silhouette(alpha, framing, PASS1_SIZE, frame)
                 }
             }
-            val located = ObjectLocator.locate(meta.frames, silhouettes) ?: return@withContext StudioViews(SIZE, emptyList())
+            DebugReport.event(scanDir, "Cutout pass 1: ${silhouettes.count { it != null }} usable silhouettes")
+            val located = ObjectLocator.locate(meta.frames, silhouettes)
+            if (located == null) {
+                DebugReport.event(scanDir, "Cutout: object not located")
+                return@withContext StudioViews(SIZE, emptyList())
+            }
+            DebugReport.event(
+                scanDir,
+                "Cutout: object at ${located.center.joinToString { "%.3f".format(it) }}, bounding radius " +
+                    "%.3f m, %d photos agree".format(located.radius, located.keptFrames.size),
+            )
             // Pass 2: each photo framed on its own silhouette, at a size matching the object.
             val views = mutableListOf<StudioView>()
             meta.frames.forEachIndexed { i, frame ->
@@ -92,11 +109,18 @@ class CutoutProcessor(context: Context) {
                     processCloseUp(meta, frame, located, outDir)?.let(views::add)
                     return@forEachIndexed
                 }
-                val sil = silhouettes[i]
-                if (sil == null || i !in located.keptFrames) return@forEachIndexed
+                // Overviews whose silhouette was rejected (usually: the support was kept with the
+                // object) are framed on the located object instead, without a pose correction.
+                val sil = silhouettes[i]?.takeIf { i in located.keptFrames }
+                    ?: frame.project(located.center)?.let { Silhouette(it[0], it[1], 0f) }
+                    ?: return@forEachIndexed
                 processFrame(meta, frame, sil, located, outDir)?.let(views::add)
             }
             onProgress(CutoutProgress.Frame(total, total))
+            DebugReport.event(
+                scanDir,
+                "Cutout: done in ${System.currentTimeMillis() - started} ms, ${views.size} views (close-ups ${views.count { it.closeUp }})",
+            )
             StudioViews(SIZE, views, located.center, located.radius).also { it.write(scanDir) }
         }
     }
@@ -297,8 +321,22 @@ class CutoutProcessor(context: Context) {
         return view to alpha
     }
 
-    /** Silhouette centre and equivalent radius, in photo pixels. */
-    private fun silhouette(alpha: FloatArray, matrix: Matrix, size: Int): Silhouette? {
+    /**
+     * Silhouette centre and equivalent radius, in photo pixels. Null when it touches the border of
+     * the photo: the object is then only partly seen and its size would be wrong.
+     */
+    private fun silhouette(alpha: FloatArray, matrix: Matrix, size: Int, frame: ScanFrame): Silhouette? {
+        val inverse = Matrix().also { if (!matrix.invert(it)) return null }
+        val v = FloatArray(9).also(inverse::getValues)
+        val border = inverse.mapRadius(BORDER_PX)
+        for (i in alpha.indices) {
+            if (alpha[i] <= 0.5f) continue
+            val x = i % size + 0.5f
+            val y = i / size + 0.5f
+            val u = v[0] * x + v[1] * y + v[2]
+            val w = v[3] * x + v[4] * y + v[5]
+            if (u < border || w < border || u > frame.width - border || w > frame.height - border) return null
+        }
         var sx = 0.0
         var sy = 0.0
         var count = 0
@@ -320,7 +358,6 @@ class CutoutProcessor(context: Context) {
                 extent2 = maxOf(extent2, dx * dx + dy * dy)
             }
         }
-        val inverse = Matrix().also { if (!matrix.invert(it)) return null }
         val point = floatArrayOf(mx, my)
         inverse.mapPoints(point)
         val viewRadius = sqrt(count / Math.PI).toFloat()
@@ -514,6 +551,7 @@ class CutoutProcessor(context: Context) {
         private const val EDGE_LOW = 0.35f
         private const val EDGE_HIGH = 0.75f
         private const val HULL_MARGIN = 0.03f
+        private const val BORDER_PX = 2f  // pass-1 view pixels, as a margin from the photo's edge
         private const val FLOOR_TOLERANCE = 0.003f  // metres, pose error of the support plane
         private const val MIN_PART_RATIO = 0.15f
         private const val MODEL_STALL_MS = 120_000L

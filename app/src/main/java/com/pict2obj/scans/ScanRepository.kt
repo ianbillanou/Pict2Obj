@@ -66,6 +66,7 @@ class ScanRepository(context: Context) {
             deleteRecursively()
             mkdirs()
         }
+        DebugReport.writeSnapshot(appContext, scan.directory)
         val zip = File(shareDir, "${scan.id}.zip")
         ZipOutputStream(zip.outputStream().buffered()).use { out ->
             scan.directory.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }.forEach { file ->

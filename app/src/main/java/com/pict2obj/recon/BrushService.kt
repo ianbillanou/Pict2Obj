@@ -7,6 +7,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.system.Os
 import android.util.Log
 
 /**
@@ -29,6 +30,17 @@ class BrushService : Service() {
             true
         },
     )
+
+    override fun onCreate() {
+        super.onCreate()
+        // Brush's GPU layer (cubecl) keeps a compiled-kernel cache under the user's home or the
+        // temporary folder; on Android neither is set, and the default (/data/local/tmp) is not
+        // writable by apps.
+        val cache = cacheDir.absolutePath
+        for (name in listOf("HOME", "TMPDIR", "XDG_CACHE_HOME")) {
+            runCatching { Os.setenv(name, cache, true) }
+        }
+    }
 
     override fun onBind(intent: Intent): IBinder = messenger.binder
 
