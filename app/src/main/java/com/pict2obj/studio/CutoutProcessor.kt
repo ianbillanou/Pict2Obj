@@ -116,6 +116,13 @@ class CutoutProcessor(context: Context) {
                     ?: return@forEachIndexed
                 processFrame(meta, frame, sil, located, outDir)?.let(views::add)
             }
+            // Final pass: the views vote on the object's volume; what only a few views kept (pieces
+            // of sheet or table) and anything below the support plane is cut away.
+            val cleaned = HullCleaner.clean(
+                outDir, views, meta.frames.associateBy { it.index }, SIZE,
+                located.center, located.radius * OBJECT_MARGIN, meta.boxBase[1] + FLOOR_MARGIN,
+            )
+            DebugReport.event(scanDir, "Cutout: volume clean-up changed $cleaned views")
             onProgress(CutoutProgress.Frame(total, total))
             DebugReport.event(
                 scanDir,
@@ -557,6 +564,7 @@ class CutoutProcessor(context: Context) {
         private const val EDGE_HIGH = 0.75f
         private const val HULL_MARGIN = 0.03f
         private const val BORDER_PX = 2f  // pass-1 view pixels, as a margin from the photo's edge
+        private const val FLOOR_MARGIN = 0.002f // metres above the support plane, as Yan suggested
         private const val FLOOR_TOLERANCE = 0.003f  // metres, pose error of the support plane
         private const val MIN_PART_RATIO = 0.15f
         private const val MODEL_STALL_MS = 120_000L
