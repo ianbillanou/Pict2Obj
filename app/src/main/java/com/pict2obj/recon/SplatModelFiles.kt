@@ -10,7 +10,10 @@ class SplatModelFiles private constructor(val directory: File) {
     val ply = File(directory, "model.ply")
     private val info = File(directory, "info.json")
 
-    val exists: Boolean get() = model.exists() && info.exists()
+    /** Our own model file (CPU trainer) when present, else the standard .ply (GPU trainer). */
+    val viewerModel: File get() = if (model.exists()) model else ply
+
+    val exists: Boolean get() = (model.exists() || ply.exists()) && info.exists()
 
     fun writeInfo(target: FloatArray, distance: Float, elevationDeg: Float, azimuthDeg: Float) {
         info.writeText(

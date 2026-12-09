@@ -1035,4 +1035,65 @@ bool loadModel(const std::string& path, Gaussians& g) {
     return ok;
 }
 
+bool loadPly(const std::string& path, Gaussians& g) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char line[256];
+    size_t n = 0;
+    std::vector<std::string> props;
+    bool binary = false, ok = false;
+    while (std::fgets(line, sizeof(line), f)) {
+        std::string l(line);
+        while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+        if (l.rfind("format binary_little_endian", 0) == 0) binary = true;
+        else if (l.rfind("element vertex ", 0) == 0) n = std::strtoull(l.c_str() + 15, nullptr, 10);
+        else if (l.rfind("element ", 0) == 0 && n > 0) break;  // only the vertex element is read
+        else if (l.rfind("property float ", 0) == 0) props.push_back(l.substr(15));
+        else if (l.rfind("property ", 0) == 0) { std::fclose(f); return false; }  // non-float: unsupported
+        else if (l == "end_header") { ok = true; break; }
+    }
+    if (!ok || !binary || n == 0) {
+        std::fclose(f);
+        return false;
+    }
+    auto index = [&](const std::string& name) {
+        for (size_t i = 0; i < props.size(); ++i)
+            if (props[i] == name) return static_cast<int>(i);
+        return -1;
+    };
+    const int ix = index("x"), iy = index("y"), iz = index("z"), iop = index("opacity");
+    const int idc = index("f_dc_0"), isc = index("scale_0"), irot = index("rot_0"), irest = index("f_rest_0");
+    if (ix < 0 || iy < 0 || iz < 0 || iop < 0 || idc < 0 || isc < 0 || irot < 0) {
+        std::fclose(f);
+        return false;
+    }
+    int restCount = 0;
+    while (index("f_rest_" + std::to_string(restCount)) >= 0) ++restCount;
+    const int perChannel = restCount / 3;
+    const float C0 = 0.28209479177387814f;
+    const size_t stride = props.size();
+    std::vector<float> row(stride);
+    g.resize(n);
+    size_t read = 0;
+    for (; read < n; ++read) {
+        if (std::fread(row.data(), 4, stride, f) != stride) break;
+        g.mean[read] = {row[ix], row[iy], row[iz]};
+        g.logScale[read] = {row[isc], row[isc + 1], row[isc + 2]};
+        for (int k = 0; k < 4; ++k) g.rot[4 * read + k] = row[irot + k];
+        g.opacityRaw[read] = row[iop];
+        float rgb[3];
+        for (int ch = 0; ch < 3; ++ch) rgb[ch] = std::min(0.995f, std::max(0.005f, 0.5f + C0 * row[idc + ch]));
+        g.colorRaw[read] = {std::log(rgb[0] / (1 - rgb[0])), std::log(rgb[1] / (1 - rgb[1])), std::log(rgb[2] / (1 - rgb[2]))};
+        // f_rest is channel-major; our degree-1 SH acts through the sigmoid slope (see savePly).
+        for (int ch = 0; ch < 3; ++ch)
+            for (int b = 0; b < 3; ++b)
+                g.sh1[9 * read + b * 3 + ch] =
+                    (irest >= 0 && perChannel >= 3) ? row[irest + ch * perChannel + b] / (rgb[ch] * (1 - rgb[ch])) : 0.f;
+    }
+    std::fclose(f);
+    if (read == 0) return false;
+    g.resize(read);
+    return true;
+}
+
 }  // namespace gs

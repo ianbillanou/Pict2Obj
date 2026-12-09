@@ -33,7 +33,7 @@
     <string name="scan_share_glb">Partager le fichier .glb</string>
     <string name="scan_share_ply">Partager le fichier .ply</string>
     <string name="scan_tab_photos">Photos 360°</string>
-    <string name="scan_model_explain">Version expérimentale « Gaussian Splatting » : rendu plus réaliste à terme, mais encore flou, et le fichier .ply ne s\'ouvre que dans des visionneuses spéciales. Compte quelques minutes : laisse l\'appli ouverte pendant le calcul.</string>
+    <string name="scan_model_explain">« Gaussian Splatting » : rendu photo très réaliste, calculé sur la puce graphique du téléphone. Le fichier .ply s\'ouvre dans des visionneuses spéciales. Laisse l\'appli ouverte pendant le calcul.</string>
     <string name="scan_model_button">Créer l\'objet 3D</string>
     <string name="scan_model_training_start">Préparation de la 3D…</string>
     <string name="scan_model_training">Construction de la 3D : %1$d %% · encore environ %2$d min</string>
@@ -43,4 +43,9 @@
     <string name="scan_model_redo">Refaire la 3D</string>
     <string name="scan_model_failed">La construction de la 3D a échoué.</string>
     <string name="scan_model_share_chooser">Envoyer l\'objet 3D</string>
+    <string name="scan_splat_quality">Qualité du splat</string>
+    <string name="scan_splat_fast">Rapide</string>
+    <string name="scan_splat_normal">Normal</string>
+    <string name="scan_splat_fine">Fin</string>
+    <string name="scan_splat_minutes">≈ %1$d min</string>
 </resources>

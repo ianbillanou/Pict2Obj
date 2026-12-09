@@ -121,6 +121,8 @@ private:
 };
 
 bool loadModel(const std::string& path, Gaussians& g);
+// Reads a standard 3D Gaussian Splatting .ply (binary little endian, any SH degree; degree > 1 is dropped).
+bool loadPly(const std::string& path, Gaussians& g);
 void render(const Gaussians& g, const Camera& cam, RenderOutput& out, const float bg[3], int threads);
 
 }  // namespace gs

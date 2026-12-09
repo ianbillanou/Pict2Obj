@@ -11,7 +11,9 @@ import androidx.lifecycle.viewModelScope
 import com.pict2obj.mesh.MeshBuilder
 import com.pict2obj.mesh.MeshFiles
 import com.pict2obj.recon.NativeSplat
+import com.pict2obj.recon.BrushTrainer
 import com.pict2obj.recon.Reconstructor
+import com.pict2obj.recon.SplatQuality
 import com.pict2obj.recon.SplatCamera
 import com.pict2obj.recon.SplatModelFiles
 import com.pict2obj.scans.ScanRepository
@@ -49,6 +51,7 @@ interface ScanActions {
     fun shareMeshFile()
     fun shareImage(image: Bitmap)
     fun createModel()
+    fun selectSplatQuality(quality: SplatQuality)
     fun orbit(dxPx: Float, dyPx: Float)
     fun zoomBy(factor: Float)
     fun shareModel()
@@ -82,6 +85,9 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
     val effects = _effects.receiveAsFlow()
 
     init {
+        viewModelScope.launch(Dispatchers.Default) {
+            if (BrushTrainer.available) _uiState.update { it.copy(splatQuality = SplatQuality.Normal) }
+        }
         viewModelScope.launch(Dispatchers.Default) {
             renderRequests.receiveAsFlow().conflate().collectLatest { renderViewer() }
         }
@@ -201,16 +207,30 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
         }
     }
 
+    override fun selectSplatQuality(quality: SplatQuality) = _uiState.update { it.copy(splatQuality = quality) }
+
     override fun createModel() {
         if (training?.isActive == true || processing?.isActive == true) return
+        val quality = _uiState.value.splatQuality
         training = viewModelScope.launch {
-            _uiState.update { it.copy(model = ModelState.Training(0, Reconstructor.ITERATIONS, 0, null), tab = ScanTab.Splat) }
+            closeViewer()
+            _uiState.update { it.copy(model = ModelState.Training(0, 1, 0, null), tab = ScanTab.Splat, modelFrame = null) }
             try {
                 var lastPreview: androidx.compose.ui.graphics.ImageBitmap? = null
-                Reconstructor().reconstruct(scanDir) { p ->
+                val onProgress: (com.pict2obj.recon.TrainingProgress) -> Unit = { p ->
                     p.preview?.let { lastPreview = it.asImageBitmap() }
                     _uiState.update { it.copy(model = ModelState.Training(p.iteration, p.total, p.elapsedMs, lastPreview)) }
                 }
+                val onGpu = quality != null && try {
+                    BrushTrainer().train(scanDir, quality, onProgress)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "GPU training failed, falling back to the CPU", e)
+                    false
+                }
+                if (!onGpu) Reconstructor().reconstruct(scanDir, onProgress)
                 openViewer()
             } catch (e: CancellationException) {
                 throw e
@@ -244,7 +264,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
     private suspend fun openViewer(selectTab: Boolean = true) {
         val opened = withContext(Dispatchers.IO) {
             val vp = modelFiles.readViewpoint() ?: return@withContext null
-            NativeSplat.load(modelFiles.model)?.let { it to vp }
+            NativeSplat.load(modelFiles.viewerModel)?.let { it to vp }
         }
         if (opened == null) {
             _uiState.update { it.copy(model = ModelState.Failed) }

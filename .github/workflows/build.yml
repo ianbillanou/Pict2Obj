@@ -24,6 +24,23 @@ jobs:
       - name: Check JNI bindings
         run: python3 tools/check_jni.py
 
+      # GPU splat trainer (Brush, Rust): libpict2obj_brush.so for arm64.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: build/brush-src -> target
+          cache-on-failure: true
+
+      - name: Build GPU splat trainer
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" tools/build_brush.sh
+
       - name: Build
         run: ./gradlew assembleRelease --stacktrace
 
