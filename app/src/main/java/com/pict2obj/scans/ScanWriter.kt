@@ -26,6 +26,8 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
         width: Int,
         height: Int,
         cameraToWorldColumnMajor: FloatArray,
+        rawCameraToWorldColumnMajor: FloatArray,
+        anchorColumnMajor: FloatArray,
         intrinsics: Intrinsics,
         sharpness: Double,
         sectorIndex: Int?,
@@ -40,6 +42,8 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
             JSONObject()
                 .put("file_path", "images/$name")
                 .put("transform_matrix", rowMajor(cameraToWorldColumnMajor))
+                .put("arcore_transform_matrix", rowMajor(rawCameraToWorldColumnMajor))
+                .put("anchor_matrix", rowMajor(anchorColumnMajor))
                 .put("fl_x", intrinsics.fx.toDouble())
                 .put("fl_y", intrinsics.fy.toDouble())
                 .put("cx", intrinsics.cx.toDouble())
@@ -63,7 +67,8 @@ class ScanWriter(val directory: File, private val box: CaptureBox, private val b
             .put(
                 "pict2obj",
                 JSONObject()
-                    .put("version", 1)
+                    .put("version", 2)
+                    .put("poses", "transform_matrix = camera pose relative to the object anchor, in the frame of the anchor at capture start; arcore_transform_matrix = raw ARCore pose")
                     .put("complete", complete)
                     .put("convention", "ARCore world (metres, +Y up); camera +X right, +Y up, -Z forward; images in sensor orientation")
                     .put(
