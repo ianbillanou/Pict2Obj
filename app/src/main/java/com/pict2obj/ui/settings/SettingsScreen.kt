@@ -73,7 +73,7 @@ fun SettingsScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun SettingsContent(
+internal fun SettingsContent(
     highRes: Boolean,
     onHighRes: (Boolean) -> Unit,
     texture: TextureQuality,

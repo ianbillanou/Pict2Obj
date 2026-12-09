@@ -219,7 +219,7 @@ private fun createArSurface(context: Context, engine: ArPhotoEngine) = GLSurface
 }
 
 @Composable
-private fun ArOverlay(
+internal fun ArOverlay(
     state: ArPhotoState,
     demo: Boolean,
     toast: Int?,
