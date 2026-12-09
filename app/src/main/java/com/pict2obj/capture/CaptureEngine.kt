@@ -84,8 +84,10 @@ data class CaptureEngineState(
     /** Current camera-to-object-centre distance, in centimetres. */
     val distanceCm: Int = 0,
     val goodDistanceCm: IntRange = 0..0,
-    /** 0..1 share of the box surface photographed close up from enough directions. */
+    /** 0..1 share of the close-up direction tiles filled (each wants 3 sharp photos). */
     val surfaceProgress: Float = 0f,
+    /** Close pass: screen direction (degrees, 0 = right, 90 = down) of the least-covered tile, null when on screen. */
+    val targetArrowDeg: Float? = null,
     val highResolution: Boolean = false,
 )
 
@@ -150,7 +152,7 @@ class CaptureEngine(
 
     private val coverage = CoverageModel()
     @Volatile private var pass = CapturePass.Overview
-    private var surface: SurfaceCoverage? = null
+    private var surface: DirectionCoverage? = null
     val sectors: List<CoverageModel.Sector> get() = coverage.sectors
     // io only grabs the full-resolution frame (fast) so the next shot can trigger right away;
     // saver does the slow part (quality check, sheet detection, JPEG) in order.
@@ -287,7 +289,7 @@ class CaptureEngine(
         val start = anchor?.pose ?: return
         anchorPoseAtStart = start
         val base = boxBase(lastFrameTimestamp) ?: start.translation
-        surface = SurfaceCoverage(box.surfacePatches())
+        surface = DirectionCoverage()
         writer = ScanWriter(repository.newScanDirectory(), box, base, highRes.size?.let { "${it.width}x${it.height}" })
         phase = CapturePhase.Capturing
         _state.update { it.copy(phase = CapturePhase.Capturing) }
@@ -515,7 +517,7 @@ class CaptureEngine(
         drawBox(base, COLOR_BOX_CAPTURE)
         val guidance: Guidance
         var sector: Int? = null
-        var contributions: List<SurfaceCoverage.Contribution> = emptyList()
+        var contribution: DirectionCoverage.Contribution? = null
 
         if (pass == CapturePass.Overview) {
             sector = coverage.sectorIndexFor(elevationDeg, azimuthDeg)
@@ -531,6 +533,7 @@ class CaptureEngine(
                 else -> Guidance.HoldStill
             }
             publishDistance(null, distance, null)
+            publishArrow(null)
         } else {
             val cover = surface ?: return
             // Close range: nearer than the whole-object view, but not inside the focus limit.
@@ -543,25 +546,20 @@ class CaptureEngine(
                 else -> DistanceStatus.Good
             }
             publishDistance(status, distance, near..far)
-            val x = pose.xAxis
-            val y = pose.yAxis
-            contributions = cover.contributions(
-                camera = b.toLocal(camPos, base),
-                forward = b.toLocalVector(forward),
-                right = b.toLocalVector(x),
-                up = b.toLocalVector(y),
-                tanHalfX = dims[0] / 2f / focal[0],
-                tanHalfY = dims[1] / 2f / focal[1],
-                maxDistance = far + b.boundingRadius,
-            )
-            drawSurface(base, b, cover, camPos, contributions)
+            val camDir = floatArrayOf(dx / distance, dy / distance, dz / distance)
+            // Only sharp photos at the right distance count (blurry ones are withdrawn after analysis).
+            contribution = if (status == DistanceStatus.Good) cover.contribution(elevationDeg, azimuthDeg) else null
+            val currentTile = cover.tileIndexFor(elevationDeg, azimuthDeg)
+            val target = cover.nextTarget(camDir)
+            drawTiles(center, b, cover, camDir, currentTile, contribution != null, target)
+            publishArrow(target?.takeIf { it != currentTile }?.let { arrowTowards(domePoint(center, b, cover.tiles[it].center)) })
             guidance = when {
                 elevationDeg < 3f -> Guidance.RaisePhone
                 status == DistanceStatus.TooFar -> Guidance.MoveCloserForDetail
                 status == DistanceStatus.TooClose -> Guidance.MoveBack
                 aimDeg > halfFovDeg -> Guidance.AimAtObject
                 !steady -> Guidance.SlowDown
-                contributions.size < cover.minUsefulGain -> Guidance.MoveToUncovered
+                contribution == null -> Guidance.MoveToUncovered
                 else -> Guidance.HoldStill
             }
         }
@@ -571,7 +569,7 @@ class CaptureEngine(
         val manual = manualShotRequested
         if ((guidance == Guidance.HoldStill || manual) && cooledDown && !shotInFlight.get() && savesPending.get() < MAX_PENDING_SAVES) {
             manualShotRequested = false
-            takeShot(frame, camera, sector?.takeUnless { coverage.isFilled(it) }, contributions)
+            takeShot(frame, camera, sector?.takeUnless { coverage.isFilled(it) }, contribution)
         }
     }
 
@@ -584,36 +582,95 @@ class CaptureEngine(
         }
     }
 
-    /** Surface dots: white = no close-up yet, orange/yellow = 1–2 views, green = done. */
-    private fun drawSurface(
-        base: FloatArray,
+    private fun domeRadii(b: CaptureBox): Pair<Float, Float> =
+        (0.5f * sqrt(b.width * b.width + b.depth * b.depth) + DOME_MARGIN_M) to (b.height / 2f + DOME_MARGIN_M)
+
+    private fun domePoint(center: FloatArray, b: CaptureBox, d: FloatArray): FloatArray {
+        val (h, v) = domeRadii(b)
+        return floatArrayOf(center[0] + d[0] * h, center[1] + d[1] * v, center[2] + d[2] * h)
+    }
+
+    /**
+     * Close pass: half-sphere of direction tiles hugging the box. A tile goes from faint white to
+     * solid green as sharp close-up photos are taken from its direction. Outlines: cyan = the
+     * camera's tile, about to be photographed; yellow = camera's tile, nothing new there;
+     * orange = next tile to aim for.
+     */
+    private fun drawTiles(
+        center: FloatArray,
         b: CaptureBox,
-        cover: SurfaceCoverage,
-        camPos: FloatArray,
-        contributions: List<SurfaceCoverage.Contribution>,
+        cover: DirectionCoverage,
+        camDir: FloatArray,
+        current: Int?,
+        willCapture: Boolean,
+        target: Int?,
     ) {
         val counts = cover.counts()
-        val dotSize = max(viewportWidth / 26f, 24f)
+        fun corner(t: DirectionCoverage.Tile, fe: Float, fa: Float): FloatArray {
+            val e = t.elevationMinDeg + (t.elevationMaxDeg - t.elevationMinDeg) * fe
+            val a = t.azimuthMinDeg + (t.azimuthMaxDeg - t.azimuthMinDeg) * fa
+            return domePoint(center, b, DirectionCoverage.direction(e.coerceAtMost(89.5f), a))
+        }
         batch.clear()
-        cover.patches.forEachIndexed { i, patch ->
-            val world = b.toWorld(patch.position, base)
-            val normal = b.toWorld(patch.normal, floatArrayOf(0f, 0f, 0f))
-            val toCam = floatArrayOf(camPos[0] - world[0], camPos[1] - world[1], camPos[2] - world[2])
-            val facing = normal[0] * toCam[0] + normal[1] * toCam[1] + normal[2] * toCam[2] > 0f
-            val color = when (counts[i]) {
-                0 -> COLOR_EMPTY
-                1 -> COLOR_ONE_VIEW
-                2 -> COLOR_CURRENT
-                else -> COLOR_FILLED
+        cover.tiles.forEachIndexed { i, t ->
+            val c = t.center
+            val facing = c[0] * camDir[0] + c[1] * camDir[1] + c[2] * camDir[2]
+            val fill = counts[i].coerceAtMost(DirectionCoverage.TARGET_VIEWS) / DirectionCoverage.TARGET_VIEWS.toFloat()
+            var alpha = 0.16f + 0.54f * fill
+            if (facing < 0f) alpha *= 0.45f
+            // Tiles right in front of the camera sit over the object: keep them see-through.
+            if (facing > 0.93f) alpha *= 0.5f
+            val color = floatArrayOf(1f - 0.8f * fill, 1f - 0.1f * fill, 1f - 0.7f * fill, alpha)
+            val lo = TILE_GAP
+            val hi = 1f - TILE_GAP
+            for (k in 0 until TILE_SEGMENTS) {
+                val a0 = lo + (hi - lo) * k / TILE_SEGMENTS
+                val a1 = lo + (hi - lo) * (k + 1) / TILE_SEGMENTS
+                val p00 = corner(t, lo, a0); val p01 = corner(t, lo, a1)
+                val p10 = corner(t, hi, a0); val p11 = corner(t, hi, a1)
+                batch.add(p00, color); batch.add(p01, color); batch.add(p11, color)
+                batch.add(p00, color); batch.add(p11, color); batch.add(p10, color)
             }
-            batch.add(world, if (facing) color else floatArrayOf(color[0], color[1], color[2], 0.25f))
         }
-        primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = dotSize)
-        if (contributions.isNotEmpty()) {
+        primitives.draw(GLES20.GL_TRIANGLES, batch.toArray(), viewProjection)
+
+        fun outline(i: Int, color: FloatArray) {
+            val t = cover.tiles[i]
+            val path = ArrayList<FloatArray>()
+            for (k in 0..TILE_SEGMENTS) path += corner(t, TILE_GAP, TILE_GAP + (1f - 2 * TILE_GAP) * k / TILE_SEGMENTS)
+            for (k in TILE_SEGMENTS downTo 0) path += corner(t, 1f - TILE_GAP, TILE_GAP + (1f - 2 * TILE_GAP) * k / TILE_SEGMENTS)
             batch.clear()
-            contributions.forEach { batch.add(b.toWorld(cover.patches[it.patch].position, base), COLOR_WOULD_CAPTURE) }
-            primitives.draw(GLES20.GL_POINTS, batch.toArray(), viewProjection, pointSize = dotSize * 0.55f)
+            path.forEachIndexed { k, p ->
+                batch.add(p, color)
+                batch.add(path[(k + 1) % path.size], color)
+            }
+            primitives.draw(GLES20.GL_LINES, batch.toArray(), viewProjection, lineWidth = 6f)
         }
+        if (target != null && target != current) outline(target, COLOR_TARGET_TILE)
+        if (current != null) outline(current, if (willCapture) COLOR_WOULD_CAPTURE else COLOR_CURRENT)
+    }
+
+    /** Screen direction from the centre towards [world], or null when it is well inside the view. */
+    private fun arrowTowards(world: FloatArray): Float? {
+        val clip = FloatArray(4)
+        Matrix.multiplyMV(clip, 0, viewProjection, 0, floatArrayOf(world[0], world[1], world[2], 1f), 0)
+        var x = clip[0]
+        var y = clip[1]
+        if (clip[3] > 0f) {
+            x /= clip[3]
+            y /= clip[3]
+            if (abs(x) < 0.75f && abs(y) < 0.75f) return null
+        } else {
+            x = -x
+            y = -y
+        }
+        // NDC y points up, screen y points down.
+        val deg = Math.toDegrees(atan2(-y.toDouble(), x.toDouble())).toFloat()
+        return Math.round(deg / 10f) * 10f
+    }
+
+    private fun publishArrow(deg: Float?) {
+        if (_state.value.targetArrowDeg != deg) _state.update { it.copy(targetArrowDeg = deg) }
     }
 
     /**
@@ -646,7 +703,7 @@ class CaptureEngine(
         frame: Frame,
         camera: Camera,
         sector: Int?,
-        contributions: List<SurfaceCoverage.Contribution>,
+        contribution: DirectionCoverage.Contribution?,
     ) {
         if (anchor?.trackingState != TrackingState.TRACKING) return
         val image = try {
@@ -686,7 +743,7 @@ class CaptureEngine(
         lastShotTimeNs = timestamp
         // Count the views now so the dots update at once and the next shot aims elsewhere;
         // withdrawn below if the photo is rejected.
-        surface?.commit(contributions)
+        if (shotPass == CapturePass.Close && contribution != null) surface?.commit(contribution)
         savesPending.incrementAndGet()
         io.execute {
             // Prefer the full-resolution frame with the same sensor timestamp; same field of
@@ -709,7 +766,7 @@ class CaptureEngine(
                     val report = ImageQuality.analyze(nv21, width, height)
                     val issue = qualityIssue(report, full != null)
                     if (issue != null) {
-                        surface?.withdraw(contributions)
+                        contribution?.let { surface?.withdraw(it) }
                         _state.update { it.copy(lastIssue = issue, surfaceProgress = surface?.progress() ?: 0f) }
                         _events.trySend(CaptureEvent.PhotoRejected(issue))
                     } else {
@@ -741,7 +798,7 @@ class CaptureEngine(
                         _events.trySend(CaptureEvent.PhotoTaken)
                     }
                 } catch (e: Exception) {
-                    surface?.withdraw(contributions)
+                    contribution?.let { surface?.withdraw(it) }
                     Log.e(TAG, "Saving photo failed", e)
                 } finally {
                     savesPending.decrementAndGet()
@@ -884,7 +941,9 @@ class CaptureEngine(
         val COLOR_FILLED = floatArrayOf(0.3f, 1f, 0.4f, 0.95f)
         val COLOR_CURRENT = floatArrayOf(1f, 0.85f, 0.1f, 1f)
         val COLOR_FEATURE = floatArrayOf(1f, 0.9f, 0.3f, 0.9f)
-        val COLOR_ONE_VIEW = floatArrayOf(1f, 0.55f, 0.1f, 0.95f)
+        val COLOR_TARGET_TILE = floatArrayOf(1f, 0.55f, 0.1f, 1f)
+        const val TILE_GAP = 0.08f
+        const val TILE_SEGMENTS = 4
         val COLOR_WOULD_CAPTURE = floatArrayOf(0.2f, 0.9f, 1f, 1f)
         const val DOME_MARGIN_M = 0.04f
     }

@@ -31,7 +31,7 @@ class CoverageModel {
     private class Ring(val elevationMinDeg: Float, val elevationMaxDeg: Float, val slices: Int)
 
     private val rings = listOf(
-        // Overview pass only: close-up detail is tracked by SurfaceCoverage.
+        // Overview pass only: close-up detail is tracked by DirectionCoverage.
         Ring(5f, 35f, 12),
         Ring(35f, 65f, 8),
         Ring(65f, 88f, 3),

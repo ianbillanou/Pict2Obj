@@ -166,6 +166,10 @@ private fun CaptureOverlay(
     actions: CaptureActions,
     onExit: () -> Unit,
 ) {
+    Box(Modifier.fillMaxSize()) {
+    state.targetArrowDeg?.takeIf { state.phase == CapturePhase.Capturing && state.pass == CapturePass.Close }?.let {
+        TargetArrow(it, Modifier.fillMaxSize())
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -239,6 +243,7 @@ private fun CaptureOverlay(
             CapturePhase.Capturing -> CaptureControls(state, actions)
             CapturePhase.Finished -> FinishedPanel(state.photoCount, onExit)
         }
+    }
     }
 }
 
