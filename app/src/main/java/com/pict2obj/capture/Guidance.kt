@@ -6,6 +6,7 @@ enum class Guidance {
     MoveToFindSurface,
     TapToPlaceBox,
     AdjustBox,
+    AdjustBoxOnSheet,
     TrackingLost,
     TooDark,
     MovingTooFast,

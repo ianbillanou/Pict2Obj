@@ -33,6 +33,20 @@ object ImageQuality {
         return out
     }
 
+    /** Copies only the Y (luma) plane of a YUV_420_888 image into a packed width × height array. */
+    fun lumaPlane(image: Image): ByteArray {
+        val width = image.width
+        val height = image.height
+        val out = ByteArray(width * height)
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        for (row in 0 until height) {
+            buffer.position(row * plane.rowStride)
+            buffer.get(out, row * width, width)
+        }
+        return out
+    }
+
     /** Variance of the Laplacian on the central half of the image (higher = sharper) plus exposure stats. */
     fun analyze(nv21: ByteArray, width: Int, height: Int): QualityReport {
         var sum = 0.0
