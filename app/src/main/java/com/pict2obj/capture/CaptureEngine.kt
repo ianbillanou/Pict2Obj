@@ -63,6 +63,8 @@ data class CaptureEngineState(
     val error: EngineError? = null,
     val imageSize: String = "",
     val sheetPhotoCount: Int = 0,
+    val sheetVisible: Boolean = false,
+    val boxOnSheet: Boolean = false,
     val coverage: List<Boolean> = emptyList(),
     val currentSector: Int? = null,
     /** Camera azimuth around the object, rounded to [AZIMUTH_STEP_DEG] to limit UI updates. */
@@ -109,6 +111,15 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     @Volatile private var manualShotRequested = false
     private var anchor: Anchor? = null
     private var anchorPoseAtStart: Pose? = null
+
+    // Live marker-sheet tracking: the box is auto-placed on the sheet and then follows it on screen.
+    private val tracker = Executors.newSingleThreadExecutor()
+    private val trackerBusy = AtomicBoolean(false)
+    private var lastTrackNs = 0L
+    @Volatile private var liveSheet: Pose? = null
+    @Volatile private var liveSheetTimeNs = 0L
+    @Volatile private var boxOnSheet = false
+    @Volatile private var lastFrameTimestamp = 0L
 
     private val coverage = CoverageModel()
     val sectors: List<CoverageModel.Sector> get() = coverage.sectors
@@ -172,6 +183,7 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         pause()
         io.execute { writer?.finish() }
         io.shutdown()
+        tracker.shutdown()
         session?.close()
         session = null
         surfaceView = null
@@ -215,7 +227,7 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     fun startCapture() {
         val start = anchor?.pose ?: return
         anchorPoseAtStart = start
-        val base = start.translation
+        val base = boxBase(lastFrameTimestamp) ?: start.translation
         writer = ScanWriter(repository.newScanDirectory(), box, base)
         phase = CapturePhase.Capturing
         _state.update { it.copy(phase = CapturePhase.Capturing) }
@@ -283,11 +295,83 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
 
+        lastFrameTimestamp = frame.timestamp
+        trackSheet(frame, camera)
+
         when (phase) {
             CapturePhase.Placing -> drawPlacing(s, frame)
             CapturePhase.Capturing -> drawCapturing(frame, camera)
-            CapturePhase.Finished -> anchor?.let { drawBox(it.pose.translation, COLOR_BOX_DONE) }
+            CapturePhase.Finished -> boxBase(frame.timestamp)?.let { drawBox(it, COLOR_BOX_DONE) }
         }
+    }
+
+    /** Where the box stands: on the live sheet when it was placed there, else on its anchor. */
+    private fun boxBase(nowNs: Long): FloatArray? {
+        if (boxOnSheet) freshSheet(nowNs)?.let { return it.translation }
+        return anchor?.pose?.translation
+    }
+
+    private fun freshSheet(nowNs: Long): Pose? =
+        liveSheet?.takeIf { abs(nowNs - liveSheetTimeNs) < SHEET_MAX_AGE_NS }
+
+    private fun placeBoxOnSheet(session: Session, sheet: Pose) {
+        anchor = session.createAnchor(sheet)
+        boxOnSheet = true
+        // Align the box with the sheet edges; a box is symmetric under 180° turns.
+        val x = sheet.xAxis
+        val yaw = ((Math.toDegrees(atan2(x[2].toDouble(), x[0].toDouble())) % 180 + 180) % 180).toFloat()
+        box = box.copy(yawDeg = yaw)
+        _state.update { it.copy(boxPlaced = true, boxOnSheet = true, box = box) }
+    }
+
+    /** Looks for the marker sheet a few times per second, off the GL thread. */
+    private fun trackSheet(frame: Frame, camera: Camera) {
+        if (phase == CapturePhase.Finished) return
+        if (frame.timestamp - lastTrackNs < SHEET_TRACK_INTERVAL_NS || !trackerBusy.compareAndSet(false, true)) return
+        val image = try {
+            frame.acquireCameraImage()
+        } catch (e: Exception) {
+            trackerBusy.set(false)
+            return
+        }
+        val width = image.width
+        val height = image.height
+        val luma = try {
+            ImageQuality.lumaPlane(image)
+        } finally {
+            image.close()
+        }
+        lastTrackNs = frame.timestamp
+        val cameraPose = camera.pose
+        val intr = camera.imageIntrinsics
+        val focal = intr.focalLength
+        val principal = intr.principalPoint
+        val timestamp = frame.timestamp
+        try {
+            tracker.execute {
+                try {
+                    MarkerSheet.locate(luma, width, height, focal[0], focal[1], principal[0], principal[1])?.let { found ->
+                        val world = cameraPose.compose(found.cameraToSheet.inverse())
+                        liveSheet = smooth(liveSheet?.takeIf { abs(timestamp - liveSheetTimeNs) < SHEET_MAX_AGE_NS }, world)
+                        liveSheetTimeNs = timestamp
+                        if (!_state.value.sheetVisible) _state.update { it.copy(sheetVisible = true) }
+                    }
+                } finally {
+                    trackerBusy.set(false)
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            trackerBusy.set(false)
+        }
+    }
+
+    /** Light low-pass on the sheet position to hide detection jitter; rotation is taken as is. */
+    private fun smooth(previous: Pose?, next: Pose): Pose {
+        if (previous == null) return next
+        val a = previous.translation
+        val b = next.translation
+        val t = FloatArray(3) { a[it] + 0.5f * (b[it] - a[it]) }
+        return Pose(t, next.rotationQuaternion)
     }
 
     private fun drawPlacing(session: Session, frame: Frame) {
@@ -308,15 +392,19 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
             }?.let { hit ->
                 anchor?.detach()
                 anchor = hit.createAnchor()
-                _state.update { it.copy(boxPlaced = true) }
+                boxOnSheet = false
+                _state.update { it.copy(boxPlaced = true, boxOnSheet = false) }
             }
         }
 
-        val placed = anchor
+        val sheet = freshSheet(frame.timestamp)
+        if (sheet != null && anchor == null) placeBoxOnSheet(session, sheet)
+
+        val base = boxBase(frame.timestamp)
         when {
-            placed != null -> {
-                drawBox(placed.pose.translation, COLOR_BOX)
-                setGuidance(Guidance.AdjustBox)
+            base != null -> {
+                drawBox(base, COLOR_BOX)
+                setGuidance(if (boxOnSheet) Guidance.AdjustBoxOnSheet else Guidance.AdjustBox)
             }
             planes.isEmpty() -> setGuidance(Guidance.MoveToFindSurface)
             else -> setGuidance(Guidance.TapToPlaceBox)
@@ -324,7 +412,7 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     }
 
     private fun drawCapturing(frame: Frame, camera: Camera) {
-        val base = anchor?.pose?.translation ?: return
+        val base = boxBase(frame.timestamp) ?: return
         val b = box
         val center = b.center(base)
         val pose = camera.pose
@@ -590,6 +678,8 @@ class CaptureEngine(private val repository: ScanRepository) : GLSurfaceView.Rend
     private companion object {
         const val TAG = "CaptureEngine"
         const val MIN_SHOT_INTERVAL_NS = 300_000_000L
+        const val SHEET_TRACK_INTERVAL_NS = 250_000_000L
+        const val SHEET_MAX_AGE_NS = 2_000_000_000L
         const val SPEED_SMOOTHING_S = 0.2f
         const val MIN_SHARPNESS = 10.0
 

@@ -331,6 +331,7 @@ private fun Guidance.textRes(): Int = when (this) {
     Guidance.MoveToFindSurface -> R.string.guidance_find_surface
     Guidance.TapToPlaceBox -> R.string.guidance_tap_box
     Guidance.AdjustBox -> R.string.guidance_adjust_box
+    Guidance.AdjustBoxOnSheet -> R.string.guidance_adjust_box_on_sheet
     Guidance.TrackingLost -> R.string.guidance_tracking_lost
     Guidance.TooDark -> R.string.guidance_too_dark
     Guidance.MovingTooFast -> R.string.guidance_moving_fast
