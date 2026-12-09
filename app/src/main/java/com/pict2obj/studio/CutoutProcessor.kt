@@ -158,7 +158,7 @@ class CutoutProcessor(context: Context) {
         val pc = frame.project(center) ?: return null
         val radiusPx = frame.fx * located.radius * OBJECT_MARGIN / pc[2]
         val matrix = framing(frame, center, silhouette.cx, silhouette.cy, radiusPx, SIZE) ?: return null
-        val (view, alpha) = segment(meta, frame, matrix, SIZE, Region.Disc) ?: return null
+        val (view, alpha) = segment(meta, frame, matrix, SIZE, Region.Disc, located) ?: return null
         return writeView(frame, view, alpha, matrix, center, floatArrayOf(silhouette.cx - pc[0], silhouette.cy - pc[1]), closeUp = false, outDir)
     }
 
@@ -174,7 +174,7 @@ class CutoutProcessor(context: Context) {
         val fit = (abs(cos(roll)) + abs(sin(roll))).toFloat()
         val halfSide = minOf(frame.width, frame.height) / (2f * fit)
         val matrix = framing(frame, center, frame.width / 2f, frame.height / 2f, halfSide * FILL, SIZE) ?: return null
-        val (view, alpha) = segment(meta, frame, matrix, SIZE, Region.BoxInPhoto) ?: return null
+        val (view, alpha) = segment(meta, frame, matrix, SIZE, Region.BoxInPhoto, located) ?: return null
         return writeView(frame, view, alpha, matrix, center, floatArrayOf(0f, 0f), closeUp = true, outDir)
     }
 
@@ -264,6 +264,7 @@ class CutoutProcessor(context: Context) {
         matrix: Matrix,
         size: Int,
         region: Region,
+        located: LocatedObject? = null,
     ): Pair<Bitmap, FloatArray>? {
         val outline = if (region == Region.Disc) null else shapeOutline(meta, frame) ?: return null
         val photo = decodePhoto(frame, matrix, size) ?: return null
@@ -274,6 +275,7 @@ class CutoutProcessor(context: Context) {
         }
         photo.bitmap.recycle()
         val hull = if (outline == null) framingDisc(size) else outlineMask(outline, matrix, size)
+        if (located != null) aboveSupport(hull, frame, matrix, size, meta.boxBase[1], located)
         val alpha = if (useColorSegmenter) {
             val pixels = IntArray(size * size)
             view.getPixels(pixels, 0, size, 0, 0, size, size)
@@ -323,6 +325,46 @@ class CutoutProcessor(context: Context) {
         inverse.mapPoints(point)
         val viewRadius = sqrt(count / Math.PI).toFloat()
         return Silhouette(point[0], point[1], inverse.mapRadius(viewRadius), inverse.mapRadius(sqrt(extent2)))
+    }
+
+    /**
+     * Keeps only pixels whose line of sight meets the object's bounding sphere above the support
+     * plane: the part of the sheet or table in front of the object (seen below it in the photo)
+     * cannot be the object, whatever the segmentation thinks.
+     */
+    private fun aboveSupport(hull: BooleanArray, frame: ScanFrame, matrix: Matrix, size: Int, floorY: Float, located: LocatedObject) {
+        val inverse = Matrix().also { if (!matrix.invert(it)) return }
+        val v = FloatArray(9).also(inverse::getValues)
+        val m = frame.cameraToWorld
+        val o = frame.position
+        val c = located.center
+        val r = located.radius * OBJECT_MARGIN
+        val ox = o[0] - c[0]
+        val oy = o[1] - c[1]
+        val oz = o[2] - c[2]
+        val cc = ox * ox + oy * oy + oz * oz - r * r
+        for (i in hull.indices) {
+            if (!hull[i]) continue
+            val x = i % size + 0.5f
+            val y = i / size + 0.5f
+            val u = v[0] * x + v[1] * y + v[2]
+            val w = v[3] * x + v[4] * y + v[5]
+            // Camera ray (OpenGL axes) to world.
+            val dcx = (u - frame.cx) / frame.fx
+            val dcy = -(w - frame.cy) / frame.fy
+            val dx = m[0] * dcx + m[1] * dcy - m[2]
+            val dy = m[4] * dcx + m[5] * dcy - m[6]
+            val dz = m[8] * dcx + m[9] * dcy - m[10]
+            val dd = dx * dx + dy * dy + dz * dz
+            val b = (dx * ox + dy * oy + dz * oz) / dd
+            val disc = b * b - cc / dd
+            if (disc < 0f) {
+                hull[i] = false
+                continue
+            }
+            val tEnter = maxOf(0f, -b - sqrt(disc))
+            if (o[1] + tEnter * dy < floorY - FLOOR_TOLERANCE) hull[i] = false
+        }
     }
 
     private fun framingDisc(size: Int): BooleanArray {
@@ -472,6 +514,7 @@ class CutoutProcessor(context: Context) {
         private const val EDGE_LOW = 0.35f
         private const val EDGE_HIGH = 0.75f
         private const val HULL_MARGIN = 0.03f
+        private const val FLOOR_TOLERANCE = 0.003f  // metres, pose error of the support plane
         private const val MIN_PART_RATIO = 0.15f
         private const val MODEL_STALL_MS = 120_000L
     }
