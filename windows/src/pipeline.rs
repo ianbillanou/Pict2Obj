@@ -168,7 +168,8 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
     let t1 = Instant::now();
     let mut ply = SplatPly::read(&scene_ply)?;
     let gaussians = ply.gaussians()?;
-    let cut = 0.002;
+    let cut = support_cut(&scan, &gaussians);
+    report.push(format!("Coupe du support à {:.1} mm au-dessus de la feuille", cut * 1000.0));
     let (mut obj, solid) = mesh::build(
         &scan,
         &gaussians,
@@ -194,8 +195,13 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
     ply.retain(|i| keep[i]);
     drop(gaussians);
     report.push(format!("Splat nettoyé : {} gaussiennes gardées sur {}", ply.len(), total));
-    if ply.len() == 0 {
-        bail!("Le splat nettoyé est vide");
+    if ply.len() < 1000 || obj.index.len() / 3 < 2000 {
+        bail!(
+            "Objet presque vide ({} gaussiennes, {} triangles) : le splat n'a pas assez appris. \
+             Essayer une qualité plus élevée, et vérifier que la boîte de capture entoure bien l'objet.",
+            ply.len(),
+            obj.index.len() / 3
+        );
     }
 
     // 5. Texture.
@@ -277,6 +283,40 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
     )?;
     r.at(1.0, 0.0, 1.0, "Terminé", String::new());
     Ok(Outputs { folder, glb: glb_path, splat: splat_path, zip: zip_out, report: report_text })
+}
+
+/// Height above the support plane under which everything is removed. The splat's support layer
+/// (sheet, table) can sit a few millimetres off the plane given by the markers: find the layer in
+/// the gaussians under the box and cut 1.5 mm above its top (2 mm above the plane by default).
+fn support_cut(scan: &Scan, gaussians: &[crate::splat::Gaussian]) -> f32 {
+    const BIN: f32 = 0.0005;
+    const LOW: f32 = -0.015;
+    let mut bins = [0usize; 60]; // -15 mm .. +15 mm
+    let e = scan.object_box.crop_half_extents(0.15);
+    for g in gaussians {
+        if g.opacity < 0.5 {
+            continue;
+        }
+        let l = scan.object_box.to_local(g.mean);
+        if l.x.abs() > e.x || l.z.abs() > e.z {
+            continue;
+        }
+        let h = scan.plane.height(g.mean);
+        let b = ((h - LOW) / BIN).floor();
+        if b >= 0.0 && (b as usize) < bins.len() {
+            bins[b as usize] += 1;
+        }
+    }
+    let (peak, &count) = bins.iter().enumerate().max_by_key(|(_, c)| **c).unwrap_or((0, &0));
+    if count < 200 {
+        return 0.002;
+    }
+    let mut top = peak;
+    while top + 1 < bins.len() && bins[top + 1] * 5 >= count {
+        top += 1;
+    }
+    let layer_top = LOW + (top + 1) as f32 * BIN;
+    (layer_top + 0.0015).clamp(0.002, 0.012)
 }
 
 /// Copy with the `max` most visible gaussians (opacity × size).
