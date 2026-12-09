@@ -36,3 +36,24 @@ sont celles de la première photo. **Utiliser plutôt celles de chaque photo**, 
 ## Feuille A4
 `assets/pict2obj_feuille_A4.pdf`, générée par `tools/make_marker_sheet.py` : 10 marqueurs ArUco 4×4 (ids 0 à 9) de 32 mm en périphérie,
 un centre gris neutre et une règle de 4 cm pour vérifier l'impression à 100 %.
+
+## Résultats de l'appli PC (zip complété)
+L'appli Windows `Pict2Obj-PC.exe` (dossier `windows/`) lit le zip d'un scan et écrit, dans un dossier `<nom du zip>_PC` à côté de lui :
+`objet.glb`, `splat_objet.ply` (objet posé à l'origine), `rapport.txt` et `<nom du zip>_PC.zip`.
+
+`<nom du zip>_PC.zip` est une copie du zip d'origine (même dossier racine `scan_AAAAMMJJ_HHMMSS/`, mêmes entrées) dont
+`mesh/`, `model/` et `pc/` sont remplacés par :
+
+| Entrée | Contenu |
+|---|---|
+| `mesh/objet.glb` | maillage texturé : mètres, +Y en haut, objet posé sur y = 0 et centré sur la boîte, matériau `KHR_materials_unlit`, 3 sommets par triangle, une texture JPEG de 4096 à 16384 px |
+| `model/model.ply` | splat 3DGS au format Brush, repère **monde** du scan (comme `transforms.json`), SH degré 3, objet seul, plafonné (500 000 gaussiennes par défaut) |
+| `model/info.json` | point de vue par défaut : `target`, `distance`, `elevation_deg`, `azimuth_deg` (azimut = atan2(dx, dz)) |
+| `pc/reconstruction.json` | `format` (1), `app`, `created` (ISO 8601), `settings`, `splats`, `triangles`, `texture_size`, `seconds` |
+| `pc/rapport.txt` | résumé lisible du calcul |
+
+### Import sur le téléphone
+Il faut `transforms.json` et au moins une photo. `mesh/` et `model/` du zip remplacent ceux du téléphone (un ancien
+`model.pgs` disparaît). Un scan déjà présent (même nom de dossier) est mis à jour sans doublon. Un zip sans dossier
+racine est accepté, avec un nom tiré du fichier sans le suffixe `_PC`. Les textures sont réduites à 4096 px au chargement,
+les coefficients SH au-delà du degré 1 sont ignorés.
