@@ -23,7 +23,7 @@ sont celles de la première photo. **Utiliser plutôt celles de chaque photo**, 
 | Champ | Sens |
 |---|---|
 | `transform_matrix` | caméra → monde (convention OpenGL : +X droite, +Y haut, −Z vers l'avant) |
-| `pose_source` | `"sheet"` (feuille, sans dérive) ou `"arcore"` (relative à l'ancre de l'objet). Si `sheet.used`, ignorer les photos `"arcore"`. |
+| `pose_source` | `"sheet"` (feuille, sans dérive), `"sheet_nearby"` (feuille hors champ : placée par rapport aux photos avec feuille prises juste avant/après, ~2-5 mm) ou `"arcore"` (relative à l'ancre de l'objet, peut avoir sauté de plusieurs cm). Si `sheet.used`, ignorer les photos `"arcore"`. |
 | `capture_pass` | `"overview"` (objet entier dans l'image) ou `"close"` (détail : **l'objet peut être coupé par le bord de l'image**) |
 | `image_source` | `"full_resolution"` (flux Camera2 partagé, ~4000×2250 sur S24) ou `"arcore_cpu"` (1920×1080) |
 | `fl_x`, `fl_y`, `cx`, `cy`, `w`, `h` | intrinsèques propres à cette photo |

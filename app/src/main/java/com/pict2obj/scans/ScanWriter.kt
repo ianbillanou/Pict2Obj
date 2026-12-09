@@ -10,6 +10,8 @@ import com.pict2obj.capture.SheetPose
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Writes one scan folder:
@@ -32,7 +34,7 @@ class ScanWriter(
     val frameCount: Int get() = frames.length()
     val sheetFrameCount: Int get() = records.count { it.sheet != null }
 
-    private class PoseRecord(val arcore: Pose, val sheet: SheetPose?)
+    private class PoseRecord(val arcore: Pose, val sheet: SheetPose?, val timestampNs: Long)
 
     fun addFrame(
         nv21: ByteArray,
@@ -78,7 +80,7 @@ class ScanWriter(
                     }
                 },
         )
-        records += PoseRecord(cameraToWorld, sheet)
+        records += PoseRecord(cameraToWorld, sheet, timestampNs)
         writeJson(complete = false)
     }
 
@@ -87,8 +89,10 @@ class ScanWriter(
     /**
      * When the marker sheet was seen often enough, poses come from it (no drift): the sheet is
      * placed in the ARCore frame once, from the first sightings, then each sheet-based camera pose
-     * is mapped through that fixed transform. Frames without the sheet keep their ARCore pose and
-     * are flagged so the reconstruction can drop them.
+     * is mapped through that fixed transform. ARCore can jump by several centimetres during a
+     * scan (8 cm measured on a real scan), so a frame without the sheet is placed relative to the
+     * sheet photos taken just before and after it ("sheet_nearby", ~2 mm on that scan). If no
+     * consistent neighbours exist it keeps its ARCore pose, flagged so the reconstruction drops it.
      */
     private fun assignPoses(): JSONObject {
         val sheetRecords = records.filter { it.sheet != null }
@@ -105,14 +109,42 @@ class ScanWriter(
                 frame.put("transform_matrix", rowMajor(worldFromSheet.compose(sheet.cameraToSheet)))
                 frame.put("pose_source", "sheet")
             } else {
-                frame.put("transform_matrix", rowMajor(record.arcore))
-                frame.put("pose_source", "arcore")
+                val nearby = if (worldFromSheet != null) localSheetInWorld(record, sheetRecords) else null
+                if (worldFromSheet != null && nearby != null) {
+                    // Camera in the sheet frame from the neighbours' ARCore-to-sheet relation.
+                    val cameraToSheet = nearby.inverse().compose(record.arcore)
+                    frame.put("transform_matrix", rowMajor(worldFromSheet.compose(cameraToSheet)))
+                    frame.put("pose_source", "sheet_nearby")
+                } else {
+                    frame.put("transform_matrix", rowMajor(record.arcore))
+                    frame.put("pose_source", "arcore")
+                }
             }
         }
         return JSONObject()
             .put("used", useSheet)
             .put("frames_with_sheet", sheetRecords.size)
             .apply { worldFromSheet?.let { put("world_from_sheet", rowMajor(it)) } }
+    }
+
+    /**
+     * The sheet's pose in this frame's ARCore world, from the sheet photos closest in time, or null
+     * when they are too far in time or disagree (ARCore jumped between them).
+     */
+    private fun localSheetInWorld(record: PoseRecord, sheetRecords: List<PoseRecord>): Pose? {
+        val nearest = sheetRecords
+            .sortedBy { abs(it.timestampNs - record.timestampNs) }
+            .take(NEARBY_SHEET_FRAMES)
+            .filter { abs(it.timestampNs - record.timestampNs) <= NEARBY_MAX_GAP_NS }
+        if (nearest.size < 2) return null
+        val estimates = nearest.map { it.arcore.compose(it.sheet!!.cameraToSheet.inverse()) }
+        val mean = averagePose(estimates)
+        val spread = estimates.maxOf { e ->
+            val a = e.translation
+            val b = mean.translation
+            sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]))
+        }
+        return mean.takeIf { spread <= NEARBY_MAX_SPREAD_M }
     }
 
     private fun averagePose(poses: List<Pose>): Pose {
@@ -181,6 +213,9 @@ class ScanWriter(
         const val TRANSFORMS_FILE = "transforms.json"
         private const val MIN_SHEET_FRAMES = 8
         private const val SHEET_ANCHOR_FRAMES = 5
+        private const val NEARBY_SHEET_FRAMES = 4
+        private const val NEARBY_MAX_GAP_NS = 15_000_000_000L
+        private const val NEARBY_MAX_SPREAD_M = 0.012f
         private const val JPEG_QUALITY = 94
     }
 }
