@@ -22,6 +22,21 @@ cp -r "$ROOT/native/brush-train" "$SRC/apps/pict2obj-brush"
 grep -q '"apps/pict2obj-brush"' "$SRC/Cargo.toml" ||
   sed -i 's#^members = \[#members = [\n    "apps/pict2obj-brush",#' "$SRC/Cargo.toml"
 
+# Brush's Android file picker (rrfd) does not build against its pinned jni crate and is not
+# used here (Pict2Obj passes a folder path): replace it with a stub.
+cat > "$SRC/crates/rrfd/src/android.rs" <<'RS'
+use std::sync::Arc;
+use tokio::fs::File;
+
+#[allow(unused)]
+pub fn jni_initialize<T>(_vm: Arc<T>) {}
+
+#[allow(unused)]
+pub(crate) async fn pick_file() -> std::io::Result<File> {
+    Err(std::io::Error::other("No file picker in Pict2Obj"))
+}
+RS
+
 cd "$SRC"
 if [ "${1:-android}" = "host" ]; then
   cargo build --release -p pict2obj-brush

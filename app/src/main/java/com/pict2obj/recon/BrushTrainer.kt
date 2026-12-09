@@ -93,9 +93,35 @@ class BrushTrainer {
             )
         }
         check(frames.length() >= 3) { "Not enough views" }
+        writeInitPoints(File(dataset, INIT_PLY), studio.objectCenter, studio.objectRadius)
         File(dataset, "transforms.json").writeText(
-            JSONObject().put("camera_model", "PINHOLE").put("frames", frames).toString(),
+            JSONObject().put("frames", frames).put("ply_file_path", INIT_PLY).toString(),
         )
+    }
+
+    /** Seed points filling the located object's sphere (Brush otherwise seeds the whole scene). */
+    private fun writeInitPoints(file: File, center: FloatArray, radius: Float) {
+        val random = java.util.Random(1)
+        val header = "ply\nformat binary_little_endian 1.0\nelement vertex $INIT_POINTS\n" +
+            "property float x\nproperty float y\nproperty float z\n" +
+            "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n"
+        val body = java.nio.ByteBuffer.allocate(INIT_POINTS * 15).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(INIT_POINTS) {
+            var x: Float
+            var y: Float
+            var z: Float
+            do {
+                x = random.nextFloat() * 2 - 1
+                y = random.nextFloat() * 2 - 1
+                z = random.nextFloat() * 2 - 1
+            } while (x * x + y * y + z * z > 1f)
+            body.putFloat(center[0] + radius * x).putFloat(center[1] + radius * y).putFloat(center[2] + radius * z)
+            body.put(128.toByte()).put(128.toByte()).put(128.toByte())
+        }
+        file.outputStream().use {
+            it.write(header.toByteArray(Charsets.US_ASCII))
+            it.write(body.array())
+        }
     }
 
     /**
@@ -145,6 +171,8 @@ class BrushTrainer {
 
     companion object {
         private const val SH_DEGREE = 1
+        private const val INIT_PLY = "init.ply"
+        private const val INIT_POINTS = 20_000
 
         init {
             System.loadLibrary("gs")
