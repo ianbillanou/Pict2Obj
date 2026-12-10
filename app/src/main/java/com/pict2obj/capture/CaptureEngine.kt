@@ -286,10 +286,31 @@ class CaptureEngine(
         _state.update { it.copy(box = newBox) }
     }
 
+    /** Runs on the GL thread, between ARCore updates, so the anchor can be moved safely. */
     fun startCapture() {
+        val view = surfaceView
+        if (view != null) view.queueEvent { startCaptureOnGlThread() } else startCaptureOnGlThread()
+    }
+
+    private fun startCaptureOnGlThread() {
+        if (phase != CapturePhase.Placing) return
+        // The box followed the live sheet while placing; pin it there for the whole capture.
+        // During the capture it stays on this anchor: close-ups see only a few markers at a
+        // grazing angle, and following those detections made the box jump (build 133-144).
+        val s = session
+        val sheet = if (boxOnSheet) freshSheet(lastFrameTimestamp) else null
+        if (s != null && sheet != null) {
+            try {
+                val pinned = s.createAnchor(sheet)
+                anchor?.detach()
+                anchor = pinned
+            } catch (e: Exception) {
+                Log.w(TAG, "Re-anchoring on the sheet failed", e)
+            }
+        }
         val start = anchor?.pose ?: return
         anchorPoseAtStart = start
-        val base = boxBase(lastFrameTimestamp) ?: start.translation
+        val base = start.translation
         surface = DirectionCoverage()
         writer = ScanWriter(repository.newScanDirectory(), box, base, highRes.size?.let { "${it.width}x${it.height}" })
         // Same brightness and colours on every photo: better texture, no visible seams.
@@ -383,7 +404,7 @@ class CaptureEngine(
 
     /** Where the box stands: on the live sheet when it was placed there, else on its anchor. */
     private fun boxBase(nowNs: Long): FloatArray? {
-        if (boxOnSheet) freshSheet(nowNs)?.let { return it.translation }
+        if (boxOnSheet && phase == CapturePhase.Placing) freshSheet(nowNs)?.let { return it.translation }
         return anchor?.pose?.translation
     }
 
@@ -770,6 +791,7 @@ class CaptureEngine(
         val target = writer ?: return
 
         shotInFlight.set(true)
+        if (sharedCamera) highRes.pin(timestamp)
         lastShotTimeNs = timestamp
         // Count the views now so the dots update at once and the next shot aims elsewhere;
         // withdrawn below if the photo is rejected.
