@@ -113,7 +113,7 @@ fun CaptureScreen(onExit: () -> Unit) {
 private fun ArCapture(onExit: () -> Unit) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    val engine = remember { CaptureEngine(ScanRepository(context), context, CaptureSettings.highResolution(context)) }
+    val engine = remember { CaptureEngine(ScanRepository(context), context, CaptureSettings.highResolution(context), CaptureSettings.lockExposure(context)) }
     val actions = remember(engine) { engine.actions() }
     val state by engine.state.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
