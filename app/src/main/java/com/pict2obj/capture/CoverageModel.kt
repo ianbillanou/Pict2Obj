@@ -32,9 +32,9 @@ class CoverageModel {
 
     private val rings = listOf(
         // Overview pass only: close-up detail is tracked by DirectionCoverage.
-        Ring(5f, 35f, 12),
-        Ring(35f, 65f, 8),
-        Ring(65f, 88f, 3),
+        Ring(5f, 35f, 16),
+        Ring(35f, 65f, 11),
+        Ring(65f, 88f, 4),
     )
 
     val sectors: List<Sector> = rings.flatMapIndexed { ringIndex, ring ->
