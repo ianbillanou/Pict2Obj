@@ -3,7 +3,7 @@
 //! carving), which keeps hollows and concave parts, unlike a silhouette hull. The remaining
 //! solid becomes a smooth triangle mesh (surface nets), simplified to the requested size.
 
-use crate::scan::{Frame, ObjectBox, Plane, Scan};
+use crate::scan::{Frame, ObjectBox, PhoneMask, Plane, Scan};
 use crate::splat::Gaussian;
 use anyhow::{Result, bail};
 use glam::{Mat3, Vec3};
@@ -113,8 +113,12 @@ pub fn build(
     let alpha = occupancy(&grid, gaussians);
     progress(0.25, "Découpe de l'espace vide par les photos");
     let mut solid = carve(&grid, &alpha, &scan.frames, &scan.plane, options.cut_above_plane, &|f| {
-        progress(0.25 + 0.4 * f, "Découpe de l'espace vide par les photos")
+        progress(0.25 + 0.35 * f, "Découpe de l'espace vide par les photos")
     });
+    if !scan.masks.is_empty() {
+        progress(0.6, "Découpe par les détourages du téléphone");
+        carve_with_masks(&grid, &mut solid, &scan.frames, &scan.masks);
+    }
     progress(0.65, "Nettoyage des morceaux isolés");
     let kept = keep_main_parts(&grid, &mut solid);
     if kept == 0 {
@@ -319,6 +323,36 @@ fn carve(grid: &Grid, alpha: &[f32], frames: &[Frame], plane: &Plane, cut: f32, 
     progress(1.0);
     free.par_iter_mut().for_each(|f| *f = !*f);
     free
+}
+
+/// When the zip holds the phone's cut-outs: a voxel that most of the photos seeing it place
+/// in the background (outside the cut-out) is empty. This removes the specks that a short
+/// training leaves around the object. A majority is needed, so a cut-out that misses part of
+/// the object in a few photos does not cut it.
+fn carve_with_masks(grid: &Grid, solid: &mut [bool], frames: &[Frame], masks: &[PhoneMask]) {
+    let plane_size = grid.nx * grid.ny;
+    solid.par_chunks_mut(plane_size).enumerate().for_each(|(k, slice)| {
+        for j in 0..grid.ny {
+            for i in 0..grid.nx {
+                let cell = &mut slice[j * grid.nx + i];
+                if !*cell {
+                    continue;
+                }
+                let p = grid.world(i as f32, j as f32, k as f32);
+                let (mut seen, mut background) = (0u32, 0u32);
+                for m in masks {
+                    let Some((u, v, _)) = frames[m.frame].project(p, 1.0) else { continue };
+                    if let Some(a) = m.at(u, v) {
+                        seen += 1;
+                        background += u32::from(a < 64);
+                    }
+                }
+                if seen >= 4 && background * 3 >= seen * 2 {
+                    *cell = false;
+                }
+            }
+        }
+    });
 }
 
 /// Keeps the biggest connected part of the solid (and parts at least 10 % of its size).

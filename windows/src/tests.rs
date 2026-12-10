@@ -59,6 +59,7 @@ fn ball_scan(b: ObjectBox) -> Scan {
     }
     Scan {
         dir: PathBuf::new(),
+        masks: Vec::new(),
         frames,
         object_box: b,
         plane: Plane { point: b.base, normal: Vec3::Y },
@@ -156,4 +157,20 @@ fn durations_and_dates() {
     assert_eq!(crate::pipeline::duration(61.0), "1 min 01 s");
     assert_eq!(crate::pipeline::duration(3725.0), "1 h 02 min");
     assert_eq!(crate::pipeline::duration(f32::NAN), "0 s");
+}
+
+#[test]
+fn phone_mask_mapping() {
+    let mut alpha = vec![0u8; 16 * 16];
+    alpha[5 * 16 + 10] = 255;
+    let m = crate::scan::PhoneMask {
+        frame: 0,
+        photo_to_view: [0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0],
+        pose_correction: [1.0, -1.0],
+        size: 16,
+        alpha,
+    };
+    assert_eq!(m.at(19.5, 11.5), Some(255)); // (20.5, 10.5) / 2 = (10.25, 5.25)
+    assert_eq!(m.at(100.0, 3.0), None);
+    assert_eq!(m.at(f32::NAN, 3.0), None);
 }

@@ -133,6 +133,11 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
         scan.skipped_frames,
         if scan.sheet_used { "oui" } else { "non" }
     ));
+    report.push(if scan.masks.is_empty() {
+        "Détourages du téléphone : absents du zip".to_owned()
+    } else {
+        format!("Détourages du téléphone : {} utilisés pour nettoyer l'objet", scan.masks.len())
+    });
 
     // 2. Splat of the whole scene on the GPU.
     train::write_dataset(&scan)?;

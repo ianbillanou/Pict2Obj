@@ -10,7 +10,7 @@ use std::time::Instant;
 pub fn run() -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 640.0])
+            .with_inner_size([900.0, 760.0])
             .with_min_inner_size([560.0, 480.0])
             .with_title("Pict2Obj PC")
             .with_drag_and_drop(true),
@@ -18,6 +18,7 @@ pub fn run() -> anyhow::Result<()> {
     };
     eframe::run_native("Pict2Obj PC", options, Box::new(|cc| {
         cc.egui_ctx.set_visuals(egui::Visuals::light());
+        cc.egui_ctx.set_zoom_factor(1.2);
         Ok(Box::new(App::default()))
     }))
     .map_err(|e| anyhow::anyhow!("Impossible d'ouvrir la fenêtre (carte graphique ?) : {e}"))
@@ -198,7 +199,7 @@ impl eframe::App for App {
                             }
                         }
                     });
-                    ui.label("Plus c'est fin, plus c'est long. « Maximum » demande une carte graphique avec 8 Go de mémoire.");
+                    ui.label("Plus c'est fin, plus c'est long. « Fin » et « Maximum » demandent une carte graphique d'au moins 8 Go et 16 Go de mémoire vive.");
                     egui::CollapsingHeader::new("Réglages détaillés").show(ui, |ui| {
                         let s = &mut self.settings;
                         egui::Grid::new("settings").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {

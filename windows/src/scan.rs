@@ -111,8 +111,33 @@ impl Plane {
     }
 }
 
+/// The phone's cut-out of one photo (when the phone already ran its own cut-out): alpha mask in
+/// "studio" view pixels, and the photo → view mapping.
+pub struct PhoneMask {
+    pub frame: usize,
+    pub photo_to_view: [f32; 9],
+    pub pose_correction: [f32; 2],
+    pub size: usize,
+    pub alpha: Vec<u8>,
+}
+
+impl PhoneMask {
+    /// Mask value (0..255) at a photo pixel, or None outside the view.
+    pub fn at(&self, u: f32, v: f32) -> Option<u8> {
+        let (u, v) = (u + self.pose_correction[0], v + self.pose_correction[1]);
+        let a = &self.photo_to_view;
+        let x = a[0] * u + a[1] * v + a[2];
+        let y = a[3] * u + a[4] * v + a[5];
+        if !(x >= 0.0 && y >= 0.0 && x < self.size as f32 && y < self.size as f32) {
+            return None;
+        }
+        Some(self.alpha[y as usize * self.size + x as usize])
+    }
+}
+
 pub struct Scan {
     pub dir: PathBuf,
+    pub masks: Vec<PhoneMask>,
     pub frames: Vec<Frame>,
     pub object_box: ObjectBox,
     pub plane: Plane,
@@ -174,7 +199,8 @@ pub fn extract_zip(zip_path: &Path, dest: &Path, mut progress: impl FnMut(f32)) 
         let Some(name) = entry.enclosed_name() else { continue };
         let file_name = name.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let parent_name = name.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
-        let wanted = file_name == "transforms.json" || (parent_name == "images" && !entry.is_dir());
+        let studio_mask = parent_name == "studio" && (file_name == "views.json" || (file_name.starts_with("mask_") && file_name.ends_with(".png")));
+        let wanted = file_name == "transforms.json" || studio_mask || (parent_name == "images" && !entry.is_dir());
         if !wanted {
             continue;
         }
@@ -280,5 +306,38 @@ pub fn load(dir: &Path) -> Result<Scan> {
     if frames.len() < 8 {
         bail!("Seulement {} photos utilisables dans ce scan (il en faut au moins 8)", frames.len());
     }
-    Ok(Scan { dir: dir.to_path_buf(), frames, object_box, plane, sheet_used, skipped_frames: skipped })
+    let masks = load_masks(dir, &frames);
+    Ok(Scan { dir: dir.to_path_buf(), masks, frames, object_box, plane, sheet_used, skipped_frames: skipped })
+}
+
+/// Phone cut-outs from studio/ (optional: absent from zips of scans never cut out on the phone).
+fn load_masks(dir: &Path, frames: &[Frame]) -> Vec<PhoneMask> {
+    let studio = dir.join("studio");
+    let Ok(text) = fs::read_to_string(studio.join("views.json")) else { return Vec::new() };
+    let Ok(json) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
+    let Some(size) = json["size"].as_u64().map(|s| s as usize).filter(|s| (64..=8192).contains(s)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for v in json["views"].as_array().into_iter().flatten() {
+        let (Some(index), Some(mask)) = (v["frame_index"].as_u64(), v["mask"].as_str()) else { continue };
+        let file = format!("images/frame_{index:03}.jpg");
+        let Some(frame) = frames.iter().position(|f| f.file == file) else { continue };
+        let Some(a) = v["photo_to_view"].as_array().filter(|a| a.len() >= 6) else { continue };
+        let mut photo_to_view = [0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        for (k, x) in a.iter().take(9).enumerate() {
+            photo_to_view[k] = f32_of(x).unwrap_or(photo_to_view[k]);
+        }
+        let pc = &v["pose_correction"];
+        let pose_correction = [f32_of(&pc[0]).unwrap_or(0.0), f32_of(&pc[1]).unwrap_or(0.0)];
+        let Ok(img) = image::open(studio.join(mask)) else { continue };
+        let img = img.into_rgba8();
+        if img.width() as usize != size || img.height() as usize != size {
+            continue;
+        }
+        let alpha = img.pixels().map(|p| p[3]).collect();
+        out.push(PhoneMask { frame, photo_to_view, pose_correction, size, alpha });
+    }
+    // Too few cut-outs to vote with: ignore them.
+    if out.len() < 8 { Vec::new() } else { out }
 }
