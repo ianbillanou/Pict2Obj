@@ -312,3 +312,73 @@ fn cup_keeps_its_hollow_and_its_walls() {
     assert!(floor > 20, "the cup lost its floor");
     assert!(outer_wall * 4 > m.position.len(), "the outer wall is damaged");
 }
+
+#[test]
+fn step_cache_redoes_only_what_changed() {
+    use crate::cache::{self, Cache, Data};
+    use crate::pipeline::Preset;
+    let dir = std::env::temp_dir().join(format!("p2o-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let zip = dir.join("scan.zip");
+    std::fs::write(&zip, b"zip").unwrap();
+    let mut s = Preset::Maximum.settings();
+    s.fast_shape = false; // precise shape: needs the splat
+    let k = cache::keys(&s);
+    let mut c = Cache::open(&zip, false);
+    assert!(!c.plan(&s, false).known);
+    c.put(cache::SPLAT, k.splat.as_deref().unwrap(), "s.ply", Data::Bytes(b"s"), 100.0, serde_json::json!({})).unwrap();
+    c.put_side_file(cache::SHAPE, "solid.bin", b"x").unwrap();
+    c.put(cache::SHAPE, &k.shape, "f.bin", Data::Bytes(b"f"), 50.0, serde_json::json!({ "solid": "solid.bin", "grid": s.grid })).unwrap();
+    c.put(cache::TRIANGLES, &k.triangles, "t.bin", Data::Bytes(b"t"), 10.0, serde_json::json!({ "shifts": [] })).unwrap();
+    c.set_texture_seconds(20.0, s.texture).unwrap();
+    let c = Cache::open(&zip, false);
+    // Only the texture changed: only the texture is redone.
+    let mut t = s;
+    t.texture = 8192;
+    let p = c.plan(&t, false);
+    assert!(p.known && !p.splat && !p.shape && !p.triangles && p.texture, "{p:?}");
+    assert!((p.seconds.unwrap() - 5.0).abs() < 0.01, "{p:?}"); // 20 s × (8192 / 16384)²
+    // Fewer triangles: the splat and the shape stay.
+    let mut t = s;
+    t.triangles = 300_000;
+    let p = c.plan(&t, false);
+    assert!(!p.splat && !p.shape && p.triangles, "{p:?}");
+    // Other photo size for the splat: everything again (for the shape alone the iterations are
+    // capped at 10 000, so 30 000 instead of 50 000 changes nothing).
+    let mut t = s;
+    t.steps = 30_000;
+    assert!(!c.plan(&t, false).splat);
+    t.max_resolution = 1280;
+    let p = c.plan(&t, false);
+    assert!(p.splat && p.shape && p.triangles, "{p:?}");
+    // "Tout recalculer".
+    assert!(c.plan(&s, true).splat);
+    // Redoing the shape forgets the triangles made from the old one.
+    let mut c = Cache::open(&zip, false);
+    c.put(cache::SHAPE, "autre", "f.bin", Data::Bytes(b"g"), 1.0, serde_json::json!({})).unwrap();
+    assert!(c.get(cache::TRIANGLES, &k.triangles).is_none());
+    assert!(c.get(cache::SPLAT, k.splat.as_deref().unwrap()).is_some());
+    // A new zip (other content) starts from scratch.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(&zip, b"another zip").unwrap();
+    assert!(!Cache::open(&zip, false).plan(&s, false).known);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn mesh_and_solid_survive_the_cache() {
+    let b = test_box();
+    let scan = ball_scan(b);
+    let (gaussians, _) = ball_scene(&b, 0.04);
+    let options = MeshOptions { resolution: 96, target_triangles: 5_000, cut_above_plane: 0.002 };
+    let (m, solid) = mesh::build(&scan, Some(&gaussians), &options, &|_, _| {}).expect("mesh");
+    let back = mesh::Mesh::from_bytes(&m.to_bytes()).expect("mesh back");
+    assert_eq!(back.index, m.index);
+    assert_eq!(back.position.len(), m.position.len());
+    assert!(mesh::Mesh::from_bytes(&m.to_bytes()[..100]).is_none());
+    let s2 = mesh::Solid::from_bytes(&solid.to_bytes(), b, 96).expect("solid back");
+    let p = b.center();
+    assert_eq!(s2.is_near(p), solid.is_near(p));
+    assert!(mesh::Solid::from_bytes(&solid.to_bytes(), b, 128).is_none(), "other grid must not match");
+}

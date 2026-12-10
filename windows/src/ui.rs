@@ -1,5 +1,6 @@
 //! The window: drop a zip, pick the quality, follow the progress, open the results.
 
+use crate::cache;
 use crate::pipeline::{self, Outputs, Preset, Progress, Settings};
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,10 @@ struct App {
     state: State,
     shared: Arc<Mutex<Shared>>,
     cancel: Arc<AtomicBool>,
+    /// Ignore the results kept from the previous run of this zip.
+    recompute_all: bool,
+    /// What the next run will redo (zip, settings and choice it was computed for).
+    plan: Option<(PathBuf, Settings, bool, cache::Plan)>,
 }
 
 impl Default for App {
@@ -57,6 +62,8 @@ impl Default for App {
                 result: None,
             })),
             cancel: Arc::new(AtomicBool::new(false)),
+            recompute_all: false,
+            plan: None,
         }
     }
 }
@@ -79,6 +86,8 @@ impl App {
             s.progress = Progress { fraction: 0.0, stage: "Démarrage".into(), detail: String::new() };
         }
         let (shared, cancel, settings, ctx) = (self.shared.clone(), self.cancel.clone(), self.settings, ctx.clone());
+        let recompute_all = self.recompute_all;
+        self.plan = None;
         std::thread::Builder::new()
             .name("reconstruction".into())
             .stack_size(64 << 20)
@@ -88,7 +97,7 @@ impl App {
                     ctx.request_repaint();
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    pipeline::run(&zip, settings, &report, &cancel)
+                    pipeline::run(&zip, settings, recompute_all, &report, &cancel)
                 }));
                 let result = match result {
                     Ok(Ok(out)) => Ok(out),
@@ -108,6 +117,48 @@ impl App {
             .ok();
         self.state = State::Running { started: Instant::now() };
     }
+}
+
+impl App {
+    /// What the next run will redo, read from the zip's step cache (kept until something changes).
+    fn plan(&mut self) -> Option<cache::Plan> {
+        let zip = self.zip.clone()?;
+        let fresh = matches!(&self.plan, Some((z, s, r, _)) if *z == zip && *s == self.settings && *r == self.recompute_all);
+        if !fresh {
+            let plan = cache::Cache::open(&zip, false).plan(&self.settings, self.recompute_all);
+            self.plan = Some((zip, self.settings, self.recompute_all, plan));
+        }
+        self.plan.as_ref().map(|(_, _, _, p)| *p)
+    }
+}
+
+/// One sentence on what a run will redo, and roughly how long it took last time.
+fn plan_text(p: &cache::Plan, settings: &Settings) -> String {
+    if !p.known {
+        return "Premier calcul de ce scan : tout sera calculé. Les étapes seront gardées pour aller plus vite la prochaine fois.".into();
+    }
+    let mut redo = Vec::new();
+    let mut kept = Vec::new();
+    let mut step = |needed: bool, redone: bool, name: &'static str| {
+        if needed {
+            if redone { redo.push(name) } else { kept.push(name) }
+        }
+    };
+    step(settings.needs_training(), p.splat, "le splat");
+    step(true, p.shape, "la forme");
+    step(true, p.triangles, if settings.make_glb { "les triangles et le recalage des photos" } else { "les triangles" });
+    step(settings.make_glb, p.texture, "la texture");
+    let mut text = if kept.is_empty() {
+        format!("Avec ces réglages, tout sera recalculé : {}.", redo.join(", "))
+    } else if redo.is_empty() {
+        format!("Rien à recalculer : repris {}.", kept.join(", "))
+    } else {
+        format!("Avec ces réglages, à refaire : {}. Repris du calcul précédent : {}.", redo.join(", "), kept.join(", "))
+    };
+    if let Some(s) = p.seconds {
+        text.push_str(&format!(" Durée estimée : environ {}.", pipeline::duration(s.max(5.0))));
+    }
+    text
 }
 
 fn open(path: &Path) {
@@ -158,6 +209,7 @@ impl eframe::App for App {
             }
         }
 
+        let plan = if self.running() { None } else { self.plan() };
         egui::CentralPanel::default().show(root, |ui| {
           egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Pict2Obj PC — reconstruction 3D");
@@ -272,6 +324,16 @@ impl eframe::App for App {
                     }
                     _ => {
                         let ready = self.zip.is_some() && (self.settings.make_glb || self.settings.make_splat);
+                        if ready && let Some(plan) = &plan {
+                            ui.label(plan_text(plan, &self.settings));
+                        }
+                        if let Some(zip) = &self.zip {
+                            let folder = cache::folder(zip);
+                            ui.checkbox(&mut self.recompute_all, "Tout recalculer (ne rien reprendre du calcul précédent)").on_hover_text(format!(
+                                "Les étapes de chaque calcul sont gardées dans le dossier « {} » à côté du zip. On peut le supprimer pour gagner de la place.",
+                                folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                            ));
+                        }
                         if ui.add_enabled(ready, egui::Button::new("Reconstruire")).clicked() {
                             self.start(ctx);
                         }

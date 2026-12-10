@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod align;
+mod cache;
 mod glb;
 mod mesh;
 mod pipeline;
@@ -50,9 +51,23 @@ fn main() -> anyhow::Result<()> {
         if args.get(7).map(String::as_str) == Some("precise") {
             settings.fast_shape = false;
         }
+        // Further optional arguments: "tout" (recompute everything), texture=N, triangles=N, grille=N.
+        let mut recompute_all = false;
+        for a in args.iter().skip(8) {
+            let number = |prefix: &str| a.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok());
+            if a == "tout" {
+                recompute_all = true;
+            } else if let Some(n) = number("texture=") {
+                settings.texture = n.clamp(1024, 16384);
+            } else if let Some(n) = number("triangles=") {
+                settings.triangles = n.clamp(10_000, 2_000_000);
+            } else if let Some(n) = number("grille=") {
+                settings.grid = n.clamp(64, 640);
+            }
+        }
         let cancel = AtomicBool::new(false);
         let last = std::sync::Mutex::new(String::new());
-        let out = pipeline::run(&zip, settings, &|p| {
+        let out = pipeline::run(&zip, settings, recompute_all, &|p| {
             let line = format!("[{:5.1} %] {} — {}", p.fraction * 100.0, p.stage, p.detail);
             let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
             let iteration = p.detail.strip_prefix("Itération ").and_then(|d| d.split_whitespace().next()).and_then(|n| n.parse::<u32>().ok());

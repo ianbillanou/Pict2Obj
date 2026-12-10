@@ -104,10 +104,10 @@ impl Solid {
 
 const MARGIN: f32 = 0.15;
 
-/// Builds the mesh; `progress(fraction, label)` is called along the way. With `gaussians`
+/// Builds the full-detail surface (not simplified); `progress(fraction, label)` is called along the way. With `gaussians`
 /// (a splat), the shape comes from the splat and keeps hollows; without, it is the volume
 /// inside the phone's cut-outs (silhouettes: fast, but hollows are filled).
-pub fn build(
+pub fn build_shape(
     scan: &Scan,
     gaussians: Option<&[Gaussian]>,
     options: &MeshOptions,
@@ -189,13 +189,113 @@ pub fn build(
         drop(alpha);
         taubin_smooth(&mut mesh, 2);
     }
-    progress(0.9, "Simplification");
-    simplify(&mut mesh, options.target_triangles);
-    compute_normals(&mut mesh);
-    progress(1.0, "Maillage terminé");
+    progress(1.0, "Forme terminée");
     let block = ((0.003 / grid.vs).ceil() as usize).max(1);
     let (bx, by, bz) = (grid.nx.div_ceil(block), grid.ny.div_ceil(block), grid.nz.div_ceil(block));
     Ok((mesh, Solid { grid, hollowed, near, block, bx, by, bz }))
+}
+
+/// Shape and mesh in one go (`build_shape` then `finish`).
+#[cfg(test)]
+pub fn build(
+    scan: &Scan,
+    gaussians: Option<&[Gaussian]>,
+    options: &MeshOptions,
+    progress: &(dyn Fn(f32, &str) + Sync),
+) -> Result<(Mesh, Solid)> {
+    let (mut mesh, solid) = build_shape(scan, gaussians, options, &|f, label| progress(0.9 * f, label))?;
+    progress(0.9, "Simplification");
+    finish(&mut mesh, options.target_triangles);
+    Ok((mesh, solid))
+}
+
+/// Simplifies the full-detail surface to the requested number of triangles.
+pub fn finish(mesh: &mut Mesh, target_triangles: usize) {
+    simplify(mesh, target_triangles);
+    compute_normals(mesh);
+}
+
+impl Mesh {
+    /// Raw little-endian copy (positions, normals, indices) for the step cache.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(16 + self.position.len() * 24 + self.index.len() * 4);
+        out.extend_from_slice(b"P2OM");
+        out.extend_from_slice(&(self.position.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(self.index.len() as u64).to_le_bytes());
+        let normals = (0..self.position.len()).map(|n| self.normal.get(n).copied().unwrap_or(Vec3::Y));
+        for v in self.position.iter().copied().chain(normals) {
+            for c in v.to_array() {
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        for i in &self.index {
+            out.extend_from_slice(&i.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Mesh> {
+        if b.len() < 20 || &b[..4] != b"P2OM" {
+            return None;
+        }
+        let nv = u64::from_le_bytes(b[4..12].try_into().ok()?) as usize;
+        let ni = u64::from_le_bytes(b[12..20].try_into().ok()?) as usize;
+        let expected = nv.checked_mul(24)?.checked_add(ni.checked_mul(4)?)?.checked_add(20)?;
+        if b.len() != expected || ni % 3 != 0 {
+            return None;
+        }
+        let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let vec = |o: usize| Vec3::new(f(o), f(o + 4), f(o + 8));
+        let position: Vec<Vec3> = (0..nv).map(|n| vec(20 + n * 12)).collect();
+        let normal: Vec<Vec3> = (0..nv).map(|n| vec(20 + nv * 12 + n * 12)).collect();
+        let base = 20 + nv * 24;
+        let index: Vec<u32> = (0..ni).map(|n| u32::from_le_bytes(b[base + n * 4..base + n * 4 + 4].try_into().unwrap())).collect();
+        if index.iter().any(|&i| i as usize >= nv) {
+            return None;
+        }
+        Some(Mesh { position, normal, index })
+    }
+}
+
+impl Solid {
+    /// What the step cache keeps of the solid (the grid is rebuilt from the scan).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(32 + self.near.len());
+        out.extend_from_slice(b"P2OS");
+        for v in [self.grid.nx, self.grid.ny, self.grid.nz, self.block] {
+            out.extend_from_slice(&(v as u32).to_le_bytes());
+        }
+        let (share, refused, has) = match self.hollowed {
+            Some((s, r)) => (s, r, true),
+            None => (0.0, false, false),
+        };
+        out.extend_from_slice(&share.to_le_bytes());
+        out.push(u8::from(has));
+        out.push(u8::from(refused));
+        out.extend(self.near.iter().map(|&n| u8::from(n)));
+        out
+    }
+
+    /// The solid back from `to_bytes`, for the same scan box and grid resolution.
+    pub fn from_bytes(b: &[u8], object_box: ObjectBox, resolution: usize) -> Option<Solid> {
+        if b.len() < 26 || &b[..4] != b"P2OS" {
+            return None;
+        }
+        let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
+        let (nx, ny, nz, block) = (u(4), u(8), u(12), u(16));
+        let grid = Grid::new(object_box, MARGIN, resolution);
+        if (grid.nx, grid.ny, grid.nz) != (nx, ny, nz) || block == 0 {
+            return None;
+        }
+        let share = f32::from_le_bytes(b[20..24].try_into().unwrap());
+        let hollowed = (b[24] != 0).then_some((share, b[25] != 0));
+        let (bx, by, bz) = (nx.div_ceil(block), ny.div_ceil(block), nz.div_ceil(block));
+        let near: Vec<bool> = b[26..].iter().map(|&v| v != 0).collect();
+        if near.len() != bx * by * bz {
+            return None;
+        }
+        Some(Solid { grid, hollowed, near, block, bx, by, bz })
+    }
 }
 
 struct Prepared {
