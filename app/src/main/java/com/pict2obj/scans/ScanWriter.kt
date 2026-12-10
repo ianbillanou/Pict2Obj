@@ -83,6 +83,8 @@ class ScanWriter(
                         put("sheet_transform_matrix", rowMajor(sheet.cameraToSheet))
                         put("sheet_markers", sheet.markerCount)
                         put("sheet_rms_px", sheet.rmsErrorPx)
+                        put("sheet_layout", sheet.layout)
+                        if (sheet.layout == 2) put("sheet_corners", sheet.cornerCount)
                     }
                 },
         )
@@ -130,6 +132,8 @@ class ScanWriter(
         return JSONObject()
             .put("used", useSheet)
             .put("frames_with_sheet", sheetRecords.size)
+            // Which printed sheet was used (1 = 10 markers, 2 = full-page ChArUco, grey centre).
+            .put("layout", sheetRecords.groupingBy { it.sheet!!.layout }.eachCount().maxByOrNull { it.value }?.key ?: 0)
             .apply { worldFromSheet?.let { put("world_from_sheet", rowMajor(it)) } }
     }
 
