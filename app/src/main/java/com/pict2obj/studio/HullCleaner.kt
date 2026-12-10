@@ -7,18 +7,26 @@ import com.pict2obj.scans.ScanFrame
 import java.io.File
 
 /**
- * Final clean-up of the cut-outs using all of them together. The object is the volume that
- * (nearly) every view agrees on; a leftover piece of sheet or table shows up in only a few views,
+ * Final clean-up of the cut-outs using all of them together. The object is the volume that most
+ * whole-object views agree on; a leftover piece of sheet or table shows up in only a few views,
  * so it lies outside that volume. Each mask is cut to the projection of the volume.
+ *
+ * Safeguards (a wooden pepper mill on a wooden table came out full of holes, build 144): close-ups
+ * do not vote (the segmenter often misses part of the object at close range), a simple majority
+ * decides, and a view that would lose more than [MAX_REMOVED] of its mask is left as it is.
  */
 object HullCleaner {
     private const val SIZE = 256 // mask resolution used for the vote
     private const val GRID = 64
-    private const val AGREEMENT = 0.85f
+    private const val AGREEMENT = 0.5f
+    private const val MAX_REMOVED = 0.15f
     private const val MIN_VOTES = 3
     private const val MIN_VOXELS = 50
 
-    /** Returns how many views were changed, or -1 when the volume was too uncertain to use. */
+    /** Views changed and views left alone because the cut looked wrong. */
+    data class Result(val changed: Int, val skipped: Int)
+
+    /** Returns what was changed, or null when the volume was too uncertain to use. */
     fun clean(
         dir: File,
         views: List<StudioView>,
@@ -27,7 +35,7 @@ object HullCleaner {
         center: FloatArray,
         radius: Float,
         floorY: Float,
-    ): Int {
+    ): Result? {
         val cameras = views.map { framesByIndex[it.frameIndex]?.let { f -> SplatCamera.forStudioView(f, it, viewSize, SIZE) } }
         val masks = views.map { loadMask(File(dir, it.mask)) }
 
@@ -48,33 +56,36 @@ object HullCleaner {
             var seen = 0
             var inside = 0
             for (v in views.indices) {
+                if (views[v].closeUp) continue // partial and less reliable: no vote
                 val camera = cameras[v] ?: continue
                 val mask = masks[v] ?: continue
-                val inFrame = project(camera, point, pixel)
-                // Close-ups show part of the object: they have no say outside their frame.
-                if (!inFrame) {
-                    if (!views[v].closeUp) seen++
-                    continue
-                }
                 seen++
-                if (mask[pixel[1] * SIZE + pixel[0]]) inside++
+                if (project(camera, point, pixel) && mask[pixel[1] * SIZE + pixel[0]]) inside++
             }
             if (seen >= MIN_VOTES && inside >= AGREEMENT * seen) occupied += point.copyOf()
         }
-        if (occupied.size < MIN_VOXELS) return -1
+        if (occupied.size < MIN_VOXELS) return null
 
         // 2. Cut each mask (and its white-background view) to the volume's projection.
         var changed = 0
+        var skipped = 0
         for (v in views.indices) {
             val camera = cameras[v] ?: continue
+            val mask = masks[v] ?: continue
             val coverage = BooleanArray(SIZE * SIZE)
             for (p in occupied) {
                 if (project(camera, p, pixel)) coverage[pixel[1] * SIZE + pixel[0]] = true
             }
             val filled = dilate(erode(dilate(coverage, 2), 2), 1)
+            val kept = mask.count { it }
+            val lost = mask.indices.count { mask[it] && !filled[it] }
+            if (kept == 0 || lost > MAX_REMOVED * kept) {
+                skipped++ // the volume disagrees too much with this view: trust the view
+                continue
+            }
             if (cut(File(dir, views[v].mask), File(dir, views[v].image), filled)) changed++
         }
-        return changed
+        return Result(changed, skipped)
     }
 
     /** Projects [p] into the SIZE×SIZE view; false when behind the camera or outside the frame. */
