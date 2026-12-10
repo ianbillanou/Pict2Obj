@@ -536,16 +536,19 @@ class CaptureEngine(
             publishArrow(null)
         } else {
             val cover = surface ?: return
-            // Close range: nearer than the whole-object view, but not inside the focus limit.
+            // Close range, measured from the box surface (not its centre): about 12 cm, just above
+            // the phone's focus limit. Big objects may stay a bit further so each photo still
+            // shows a useful part of them.
             val overviewDistance = b.boundingRadius / sin(0.9f * halfFovRad)
-            val near = b.boundingRadius + MIN_FOCUS_M
-            val far = max(0.85f * overviewDistance, near + 0.15f)
+            val gap = surfaceDistance(b, b.toLocal(camPos, base))
+            val near = CLOSE_MIN_FROM_SURFACE_M
+            val far = max(CLOSE_MAX_FROM_SURFACE_M, 0.5f * (overviewDistance - b.boundingRadius))
             val status = when {
-                distance < near -> DistanceStatus.TooClose
-                distance > far -> DistanceStatus.TooFar
+                gap < near -> DistanceStatus.TooClose
+                gap > far -> DistanceStatus.TooFar
                 else -> DistanceStatus.Good
             }
-            publishDistance(status, distance, near..far)
+            publishDistance(status, gap, near..far)
             val camDir = floatArrayOf(dx / distance, dy / distance, dz / distance)
             // Only sharp photos at the right distance count (blurry ones are withdrawn after analysis).
             contribution = if (status == DistanceStatus.Good) cover.contribution(elevationDeg, azimuthDeg) else null
@@ -557,7 +560,8 @@ class CaptureEngine(
                 elevationDeg < 3f -> Guidance.RaisePhone
                 status == DistanceStatus.TooFar -> Guidance.MoveCloserForDetail
                 status == DistanceStatus.TooClose -> Guidance.MoveBack
-                aimDeg > halfFovDeg -> Guidance.AimAtObject
+                // Up close the object may be cut by the image border: only part of it must be in view.
+                aimDeg > halfFovDeg + objectHalfAngleDeg -> Guidance.AimAtObject
                 !steady -> Guidance.SlowDown
                 contribution == null -> Guidance.MoveToUncovered
                 else -> Guidance.HoldStill
@@ -570,6 +574,28 @@ class CaptureEngine(
         if ((guidance == Guidance.HoldStill || manual) && cooledDown && !shotInFlight.get() && savesPending.get() < MAX_PENDING_SAVES) {
             manualShotRequested = false
             takeShot(frame, camera, sector?.takeUnless { coverage.isFilled(it) }, contribution)
+        }
+    }
+
+    /** Distance from a box-local point to the box surface (0 inside). */
+    private fun surfaceDistance(b: CaptureBox, p: FloatArray): Float {
+        val below = max(-p[1], 0f)
+        return when (b.shape) {
+            BoxShape.Cuboid -> {
+                val dx = max(abs(p[0]) - b.width / 2f, 0f)
+                val dy = max(below, p[1] - b.height)
+                val dz = max(abs(p[2]) - b.depth / 2f, 0f)
+                sqrt(dx * dx + dy * dy + dz * dz)
+            }
+            BoxShape.Dome -> {
+                val r = b.domeRadius
+                if (p[1] >= 0f) {
+                    max(sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) - r, 0f)
+                } else {
+                    val radial = max(sqrt(p[0] * p[0] + p[2] * p[2]) - r, 0f)
+                    sqrt(radial * radial + below * below)
+                }
+            }
         }
     }
 
@@ -929,7 +955,9 @@ class CaptureEngine(
         const val SHEET_MAX_AGE_NS = 2_000_000_000L
         const val SPEED_SMOOTHING_S = 0.2f
         const val MIN_SHARPNESS = 10.0
-        const val MIN_FOCUS_M = 0.12f
+        /** Close-up photos: distance from the box surface. Below ~10 cm the S24 cannot focus. */
+        const val CLOSE_MIN_FROM_SURFACE_M = 0.10f
+        const val CLOSE_MAX_FROM_SURFACE_M = 0.15f
         const val MAX_PENDING_SAVES = 3
         const val OVERVIEW_DONE_FRACTION = 0.9f
 
