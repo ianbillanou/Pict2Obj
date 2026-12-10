@@ -3,6 +3,7 @@
 //! runs without a window (tests).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod align;
 mod glb;
 mod mesh;
 mod pipeline;

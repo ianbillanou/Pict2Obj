@@ -174,3 +174,141 @@ fn phone_mask_mapping() {
     assert_eq!(m.at(100.0, 3.0), None);
     assert_eq!(m.at(f32::NAN, 3.0), None);
 }
+
+/// Distance along the ray to a closed cylinder (axis vertical through `c`, from y0 to y1), if hit.
+fn hits_cylinder(o: Vec3, d: Vec3, c: Vec3, r: f32, y0: f32, y1: f32) -> bool {
+    // Side: (o + t d - c).xz has length r.
+    let (ox, oz) = (o.x - c.x, o.z - c.z);
+    let a = d.x * d.x + d.z * d.z;
+    let b = 2.0 * (ox * d.x + oz * d.z);
+    let k = ox * ox + oz * oz - r * r;
+    if a > 1e-12 {
+        let disc = b * b - 4.0 * a * k;
+        if disc >= 0.0 {
+            for t in [(-b - disc.sqrt()) / (2.0 * a), (-b + disc.sqrt()) / (2.0 * a)] {
+                let y = o.y + t * d.y;
+                if t > 0.0 && y >= y0 && y <= y1 {
+                    return true;
+                }
+            }
+        }
+    }
+    // Caps.
+    for y in [y0, y1] {
+        if d.y.abs() > 1e-9 {
+            let t = (y - o.y) / d.y;
+            let p = o + d * t;
+            if t > 0.0 && (p.x - c.x).powi(2) + (p.z - c.z).powi(2) <= r * r {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn cup_keeps_its_hollow_and_its_walls() {
+    let b = test_box();
+    let axis = Vec3::new(b.center().x, b.base.y, b.center().z);
+    let (outer, inner, bottom, top) = (0.035f32, 0.028f32, 0.006f32, 0.064f32);
+    let base_y = b.base.y + 0.003;
+    let mut scan = ball_scan(b);
+    // A third, high ring of photos looks into the cup.
+    for k in 0..12 {
+        let az = k as f32 / 12.0 * std::f32::consts::TAU;
+        let (e, d) = (1.25f32, 0.35);
+        let eye = b.center() + Vec3::new(e.cos() * az.cos(), e.sin(), e.cos() * az.sin()) * d;
+        scan.frames.push(camera(eye, b.center()));
+    }
+    // The phone's cut-outs: the cup's outline (a solid cylinder seen from outside).
+    let size = 512usize;
+    let s = 0.25f32; // photo pixels → mask pixels
+    for (n, f) in scan.frames.iter().enumerate() {
+        let eye = f.eye();
+        let mut alpha = vec![0u8; size * size];
+        for y in 0..size {
+            for x in 0..size {
+                let (u, v) = ((x as f32 + 0.5) / s, (y as f32 + 0.5) / s);
+                if u >= f.w as f32 || v >= f.h as f32 {
+                    continue;
+                }
+                // Ray through photo pixel (u, v) in camera axes (OpenGL: looks along -Z).
+                let dc = Vec3::new((u - f.cx) / f.fx, -(v - f.cy) / f.fy, -1.0);
+                let d = (f.c2w.transform_vector3(dc)).normalize();
+                if hits_cylinder(eye, d, axis, outer, base_y, base_y + top) {
+                    alpha[y * size + x] = 255;
+                }
+            }
+        }
+        scan.masks.push(crate::scan::PhoneMask {
+            frame: n,
+            photo_to_view: [s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 1.0],
+            pose_correction: [0.0, 0.0],
+            size,
+            alpha,
+        });
+    }
+    // The splat: outer and inner walls, rim, inner floor, and the table.
+    let mut g = Vec::new();
+    let disc = |p: Vec3, n: Vec3| {
+        let t1 = n.any_orthonormal_vector();
+        Gaussian { mean: p, opacity: 0.95, scale: Vec3::new(0.0012, 0.0003, 0.0012), rot: Mat3::from_cols(t1, n, n.cross(t1)) }
+    };
+    for a in 0..240 {
+        let phi = a as f32 / 240.0 * std::f32::consts::TAU;
+        let dir = Vec3::new(phi.cos(), 0.0, phi.sin());
+        for h in 0..64 {
+            let y = base_y + h as f32 / 63.0 * top;
+            g.push(disc(axis.with_y(y) + dir * outer, dir));
+            if y > base_y + bottom {
+                g.push(disc(axis.with_y(y) + dir * inner, -dir));
+            }
+        }
+        for k in 0..8 {
+            let rr = inner + (outer - inner) * k as f32 / 7.0;
+            g.push(disc(axis.with_y(base_y + top) + dir * rr, Vec3::Y));
+        }
+        for k in 0..24 {
+            let rr = inner * k as f32 / 24.0;
+            g.push(disc(axis.with_y(base_y + bottom) + dir * rr, Vec3::Y));
+        }
+    }
+    for x in -40..=40 {
+        for z in -40..=40 {
+            let p = b.base + Vec3::new(x as f32 * 0.003, 0.0, z as f32 * 0.003);
+            g.push(Gaussian { mean: p, opacity: 0.95, scale: Vec3::new(0.002, 0.0003, 0.002), rot: Mat3::IDENTITY });
+        }
+    }
+    let options = MeshOptions { resolution: 128, target_triangles: 40_000, cut_above_plane: 0.002 };
+    let radial = |p: &Vec3| ((p.x - axis.x).powi(2) + (p.z - axis.z).powi(2)).sqrt();
+
+    // Silhouettes alone: a closed lid over the cup.
+    let (m, _) = mesh::build(&scan, None, &options, &|_, _| {}).expect("silhouettes");
+    let lid = m.position.iter().filter(|p| radial(p) < 0.015 && p.y > base_y + top - 0.004).count();
+    assert!(lid > 20, "silhouettes should close the cup ({lid} vertices on the lid)");
+
+    // With the splat: the hollow is dug, the walls and the floor stay.
+    let (m, solid) = mesh::build(&scan, Some(&g), &options, &|_, _| {}).expect("precise");
+    let (share, refused) = solid.hollowed.expect("hollow step ran");
+    eprintln!("hollowed {:.1} % (refused: {refused})", share * 100.0);
+    assert!(!refused);
+    let lid = m.position.iter().filter(|p| radial(p) < 0.015 && p.y > base_y + 0.02).count();
+    // The hollow keeps a safety margin of a few millimetres in front of the splat's surfaces.
+    let floor = m.position.iter().filter(|p| radial(p) < 0.015 && p.y > base_y + bottom - 0.001 && p.y < base_y + bottom + 0.006).count();
+    let mut inner_wall: Vec<f32> = m
+        .position
+        .iter()
+        .filter(|p| (p.y - (base_y + 0.04)).abs() < 0.003 && radial(p) < outer - 0.003)
+        .map(|p| radial(p))
+        .collect();
+    inner_wall.sort_by(f32::total_cmp);
+    let inner_r = inner_wall.get(inner_wall.len() / 2).copied().unwrap_or(0.0);
+    eprintln!("inner wall radius {:.1} mm (true {:.1} mm)", inner_r * 1000.0, inner * 1000.0);
+    // Conservative: the deep parts near the inner wall are seen by few photos.
+    assert!(inner_r > inner - 0.007 && inner_r < inner + 0.001, "inner wall at {inner_r} m");
+    let outer_wall = m.position.iter().filter(|p| (radial(p) - outer).abs() < 0.003 && p.y > base_y + 0.01).count();
+    eprintln!("inside {lid}, floor {floor}, outer wall {outer_wall}, total {}", m.position.len());
+    assert!(lid * 200 < m.position.len(), "{lid} vertices left inside the cup");
+    assert!(floor > 20, "the cup lost its floor");
+    assert!(outer_wall * 4 > m.position.len(), "the outer wall is damaged");
+}

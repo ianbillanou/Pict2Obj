@@ -2,7 +2,7 @@
 //! completed copy of the zip that the phone app can import back.
 
 use crate::scan::{self, Scan};
-use crate::{glb, mesh, splat::SplatPly, texture, train};
+use crate::{align, glb, mesh, splat::SplatPly, texture, train};
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use serde_json::json;
@@ -11,6 +11,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+
+/// Photo alignment passes before the texture (the phone uses 3).
+const ALIGN_PASSES: usize = 3;
 
 pub const CANCELLED: &str = "Calcul annulé";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -221,8 +224,10 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
     let silhouettes = settings.make_glb && settings.fast_shape;
     report.push(if silhouettes {
         "Forme de l'objet 3D : silhouettes du téléphone (rapide)".to_owned()
-    } else {
+    } else if scan.masks.is_empty() {
         "Forme de l'objet 3D : splat (précise)".to_owned()
+    } else {
+        "Forme de l'objet 3D : silhouettes du téléphone + creux vus par le splat (précise)".to_owned()
     });
     let (mut obj, solid) = mesh::build(
         &scan,
@@ -237,6 +242,13 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
         obj.index.len() / 3,
         duration(t1.elapsed().as_secs_f32())
     ));
+    if let Some((share, refused)) = solid.hollowed {
+        report.push(if refused {
+            format!("Creux vus par le splat : {:.0} % de l'objet, invraisemblable, forme des silhouettes gardée", share * 100.0)
+        } else {
+            format!("Creux vus par le splat : {:.1} % de la forme des silhouettes retirés", share * 100.0)
+        });
+    }
     if obj.index.len() / 3 < 2000 {
         bail!(
             "Objet presque vide ({} triangles). Vérifier que la boîte de capture entoure bien l'objet{}.",
@@ -279,8 +291,17 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
         let t2 = Instant::now();
         mesh::compute_normals(&mut obj);
         let tex_frames = scan.texture_frames();
-        let textured = texture::build(&obj, &tex_frames, &scan.dir, settings.texture, &|f, label| {
-            r.at(0.77, 0.18, f, "Objet 3D : texture", label.to_owned())
+        let shifts = align::align(&obj, &tex_frames, &scan.frames, &scan.masks, &scan.dir, ALIGN_PASSES, &|f, label| {
+            r.at(0.77, 0.05, f, "Objet 3D : texture", label.to_owned())
+        })?;
+        r.check()?;
+        let mut moves: Vec<f32> = shifts.iter().map(|s| s[0].hypot(s[1])).collect();
+        moves.sort_by(f32::total_cmp);
+        if let (Some(mid), Some(max)) = (moves.get(moves.len() / 2), moves.last()) {
+            report.push(format!("Recalage des photos : décalage médian {mid:.1} px, maximum {max:.1} px"));
+        }
+        let textured = texture::build(&obj, &tex_frames, &shifts, &scan.dir, settings.texture, &|f, label| {
+            r.at(0.82, 0.13, f, "Objet 3D : texture", label.to_owned())
         })?;
         r.check()?;
         r.at(0.95, 0.05, 0.0, "Enregistrement", "Compression de la texture…".into());
@@ -356,6 +377,20 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
 
 /// Trains the splat of the whole scene; returns the exported .ply.
 fn train_splat(scan: &Scan, settings: Settings, work: &Path, r: &Reporter, report: &mut Vec<String>) -> Result<PathBuf> {
+    // Developer test only: PICT2OBJ_SCENE_PLY reuses a scene splat (or keeps a copy of the new one).
+    let reuse = std::env::var_os("PICT2OBJ_SCENE_PLY").map(PathBuf::from);
+    if let Some(path) = reuse.as_ref().filter(|p| p.is_file()) {
+        report.push(format!("Splat réutilisé : {}", path.display()));
+        return Ok(path.clone());
+    }
+    let scene_ply = train_splat_on_gpu(scan, settings, work, r, report)?;
+    if let Some(path) = reuse {
+        fs::copy(&scene_ply, &path).with_context(|| format!("Copie du splat vers {}", path.display()))?;
+    }
+    Ok(scene_ply)
+}
+
+fn train_splat_on_gpu(scan: &Scan, settings: Settings, work: &Path, r: &Reporter, report: &mut Vec<String>) -> Result<PathBuf> {
     train::write_dataset(scan)?;
     let t0 = Instant::now();
     let (steps, max_resolution) = settings.training();
