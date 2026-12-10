@@ -22,6 +22,8 @@ pub struct Frame {
     pub h: u32,
     /// "sheet", "sheet_nearby" or "arcore".
     pub pose_source: String,
+    /// Pose corrected by the pose refinement (precise enough for the texture).
+    pub refined: bool,
 }
 
 impl Frame {
@@ -146,10 +148,10 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// Frames whose pose is precise enough to colour the mesh (printed-sheet poses when there
-    /// are enough of them, otherwise all of them).
+    /// Frames whose pose is precise enough to colour the mesh (printed-sheet or refined poses
+    /// when there are enough of them, otherwise all of them).
     pub fn texture_frames(&self) -> Vec<&Frame> {
-        let precise: Vec<&Frame> = self.frames.iter().filter(|f| f.pose_source == "sheet").collect();
+        let precise: Vec<&Frame> = self.frames.iter().filter(|f| f.pose_source == "sheet" || f.refined).collect();
         if self.sheet_used && precise.len() >= 12 { precise } else { self.frames.iter().collect() }
     }
 }
@@ -301,6 +303,7 @@ pub fn load(dir: &Path) -> Result<Scan> {
             w: w as u32,
             h: h as u32,
             pose_source: source,
+            refined: false,
         });
     }
     if frames.len() < 8 {

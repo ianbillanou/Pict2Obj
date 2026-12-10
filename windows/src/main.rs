@@ -8,7 +8,9 @@ mod cache;
 mod glb;
 mod mesh;
 mod pipeline;
+mod poses;
 mod scan;
+mod sift;
 mod splat;
 mod texture;
 mod train;
@@ -22,6 +24,26 @@ use std::sync::atomic::AtomicBool;
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // Development: pose refinement alone on an unpacked scan folder.
+    if args.get(1).map(String::as_str) == Some("--poses") {
+        let dir = PathBuf::from(args.get(2).ok_or_else(|| anyhow::anyhow!("usage : --poses dossier_du_scan"))?);
+        let scan = scan::load(&dir)?;
+        let t = std::time::Instant::now();
+        let last = std::sync::Mutex::new(String::new());
+        let refined = poses::refine(&scan, &|_f, label| {
+            let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+            let head = label.split(':').next().unwrap_or("").to_owned();
+            if *l != head {
+                eprintln!("[{:6.1} s] {label}", t.elapsed().as_secs_f32());
+                *l = head;
+            }
+        })?;
+        println!("{}\nen {:.1} s", refined.outcome.summary(), t.elapsed().as_secs_f32());
+        if let Some(out) = args.get(3) {
+            std::fs::write(out, serde_json::to_vec_pretty(&refined.to_json())?)?;
+        }
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("--cli") {
         let zip = PathBuf::from(args.get(2).ok_or_else(|| anyhow::anyhow!("usage : --cli scan.zip [préréglage] [itérations]"))?);
         let preset = match args.get(3).map(|s| s.to_lowercase()).as_deref() {

@@ -17,7 +17,7 @@ fn camera(eye: Vec3, target: Vec3) -> Frame {
     let up = back.cross(right);
     let c2w = Mat4::from_cols(right.extend(0.0), up.extend(0.0), back.extend(0.0), eye.extend(1.0));
     let w2c = c2w.inverse();
-    Frame { file: String::new(), c2w, w2c, fx: 1500.0, fy: 1500.0, cx: 1000.0, cy: 560.0, w: 2000, h: 1120, pose_source: "sheet".into() }
+    Frame { file: String::new(), c2w, w2c, fx: 1500.0, fy: 1500.0, cx: 1000.0, cy: 560.0, w: 2000, h: 1120, pose_source: "sheet".into(), refined: false }
 }
 
 /// A ball of radius `r` standing on the support at the box base, as a shell of small gaussians,
@@ -327,6 +327,7 @@ fn step_cache_redoes_only_what_changed() {
     let k = cache::keys(&s);
     let mut c = Cache::open(&zip, false);
     assert!(!c.plan(&s, false).known);
+    c.put(cache::POSES, &k.poses, "poses.json", Data::Bytes(b"{}"), 15.0, serde_json::json!({})).unwrap();
     c.put(cache::SPLAT, k.splat.as_deref().unwrap(), "s.ply", Data::Bytes(b"s"), 100.0, serde_json::json!({})).unwrap();
     c.put_side_file(cache::SHAPE, "solid.bin", b"x").unwrap();
     c.put(cache::SHAPE, &k.shape, "f.bin", Data::Bytes(b"f"), 50.0, serde_json::json!({ "solid": "solid.bin", "grid": s.grid })).unwrap();
@@ -359,6 +360,12 @@ fn step_cache_redoes_only_what_changed() {
     c.put(cache::SHAPE, "autre", "f.bin", Data::Bytes(b"g"), 1.0, serde_json::json!({})).unwrap();
     assert!(c.get(cache::TRIANGLES, &k.triangles).is_none());
     assert!(c.get(cache::SPLAT, k.splat.as_deref().unwrap()).is_some());
+    assert!(c.get(cache::POSES, &k.poses).is_some());
+    // Redoing the poses forgets everything after them.
+    c.put(cache::POSES, &k.poses, "poses.json", Data::Bytes(b"{}"), 15.0, serde_json::json!({})).unwrap();
+    assert!(c.get(cache::SPLAT, k.splat.as_deref().unwrap()).is_none());
+    let p = c.plan(&s, false);
+    assert!(!p.poses && p.splat && p.shape && p.triangles, "{p:?}");
     // A new zip (other content) starts from scratch.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     std::fs::write(&zip, b"another zip").unwrap();

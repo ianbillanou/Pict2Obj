@@ -3,7 +3,7 @@
 
 use crate::scan::{self, Scan};
 use crate::cache::{self, Cache, Data};
-use crate::{align, glb, mesh, splat::SplatPly, texture, train};
+use crate::{align, glb, mesh, poses, splat::SplatPly, texture, train};
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use serde_json::json;
@@ -15,6 +15,11 @@ use std::time::Instant;
 
 /// Photo alignment passes before the texture (the phone uses 3).
 const ALIGN_PASSES: usize = 3;
+
+/// Development: PICT2OBJ_ALIGN_PASSES=N overrides the number of alignment passes.
+fn align_passes() -> usize {
+    std::env::var("PICT2OBJ_ALIGN_PASSES").ok().and_then(|v| v.parse().ok()).unwrap_or(ALIGN_PASSES)
+}
 
 pub const CANCELLED: &str = "Calcul annulé";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -193,7 +198,7 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
     r.at(0.0, 0.03, 0.0, "Lecture du zip", String::new());
     let (dir, prefix) = scan::extract_zip(zip, &work.join("scan"), |f| r.at(0.0, 0.03, f, "Lecture du zip", String::new()))?;
     r.check()?;
-    let scan = scan::load(&dir)?;
+    let mut scan = scan::load(&dir)?;
     report.push(format!(
         "{} photos utilisées ({} écartées), feuille à marqueurs : {}",
         scan.frames.len(),
@@ -214,7 +219,15 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
     }
 
     // Results kept from the previous run of this zip: start again at the first changed step.
-    let keys = cache::keys(&settings);
+    // Development: PICT2OBJ_NO_POSES=1 keeps the phone's poses (comparisons), in its own cache.
+    let no_poses = std::env::var_os("PICT2OBJ_NO_POSES").is_some();
+    let mut keys = cache::keys(&settings);
+    if no_poses {
+        keys.poses.push_str(" sans");
+        keys.splat = keys.splat.map(|k| k + " sans-poses");
+        keys.shape.push_str(" sans-poses");
+        keys.triangles.push_str(" sans-poses");
+    }
     let mut store = Cache::open(zip, recompute_all);
     let mut reused: Vec<&str> = Vec::new();
     let mut store_warning: Option<String> = None;
@@ -227,6 +240,36 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
             None
         }
     };
+
+    // 1b. Pose refinement: the photos tied together by their common points (bundle adjustment).
+    // The phone's poses are kept for the shape from its cut-outs (see step 3).
+    let phone_frames = scan.frames.clone();
+    let phone_corrections: Vec<[f32; 2]> = scan.masks.iter().map(|m| m.pose_correction).collect();
+    let cached_poses = store
+        .get(cache::POSES, &keys.poses)
+        .filter(|_| !no_poses)
+        .and_then(|path| serde_json::from_slice::<serde_json::Value>(&fs::read(path).ok()?).ok())
+        .and_then(|v| poses::Refined::from_json(&v, scan.frames.len()));
+    match cached_poses {
+        Some((found, summary)) => {
+            reused.push("recalage des poses");
+            report.push(summary);
+            poses::apply(&found, &mut scan);
+        }
+        None if no_poses => report.push("Recalage des poses : désactivé (PICT2OBJ_NO_POSES)".into()),
+        None => {
+            let t0 = Instant::now();
+            r.at(0.03, 0.04, 0.0, "Recalage des poses", String::new());
+            let refined = poses::refine(&scan, &|f, label| r.at(0.03, 0.04, f, "Recalage des poses", label.to_owned()))?;
+            report.push(refined.outcome.summary());
+            poses::apply(&refined.poses, &mut scan);
+            let bytes = serde_json::to_vec_pretty(&refined.to_json())?;
+            if let Some(w) = keep(&mut store, cache::POSES, &keys.poses, "poses.json", Data::Bytes(&bytes), t0.elapsed().as_secs_f32(), json!({})) {
+                store_warning.get_or_insert(w);
+            }
+        }
+    }
+    r.check()?;
 
     // 2. Splat of the whole scene on the GPU (not needed for a silhouette-shaped GLB alone).
     let scene = match &keys.splat {
@@ -288,12 +331,30 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
             found
         }
         None => {
-            let (full, solid) = mesh::build_shape(
+            // The phone made its cut-outs with its own poses (framing, clean-up voted across the
+            // photos): the shape carved by those cut-outs uses the same poses, or the corrected
+            // photos would cut away parts of the object that their cut-outs had trimmed.
+            let with_masks = !scan.masks.is_empty();
+            let refined_frames = with_masks.then(|| std::mem::replace(&mut scan.frames, phone_frames.clone()));
+            let refined_corrections: Vec<[f32; 2]> = scan.masks.iter().map(|m| m.pose_correction).collect();
+            if with_masks {
+                for (m, pc) in scan.masks.iter_mut().zip(&phone_corrections) {
+                    m.pose_correction = *pc;
+                }
+            }
+            let built = mesh::build_shape(
                 &scan,
                 if silhouettes { None } else { Some(&gaussians) },
                 &options,
                 &|f, label| r.at(0.67, 0.08, f, "Objet 3D : forme", label.to_owned()),
-            )?;
+            );
+            if let Some(frames) = refined_frames {
+                scan.frames = frames;
+            }
+            for (m, pc) in scan.masks.iter_mut().zip(refined_corrections) {
+                m.pose_correction = pc;
+            }
+            let (full, solid) = built?;
             let solid_file = "forme_solide.bin";
             let saved = store.put_side_file(cache::SHAPE, solid_file, &solid.to_bytes()).map_err(|e| format!("{e:#}"));
             let warning = match saved {
@@ -334,7 +395,7 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
             let mut obj = full;
             mesh::finish(&mut obj, options.target_triangles);
             let shifts = if settings.make_glb {
-                align::align(&obj, &tex_frames, &scan.frames, &scan.masks, &scan.dir, ALIGN_PASSES, &|f, label| {
+                align::align(&obj, &tex_frames, &scan.frames, &scan.masks, &scan.dir, align_passes(), &|f, label| {
                     r.at(0.77, 0.05, f, "Objet 3D : texture", label.to_owned())
                 })?
             } else {
@@ -371,6 +432,13 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
         } else {
             format!("Creux vus par le splat : {:.1} % de la forme des silhouettes retirés", share * 100.0)
         });
+    }
+    if settings.make_glb && std::env::var_os("PICT2OBJ_METRIC").is_some() {
+        let d = align::disagreement(&obj, &tex_frames, &scan.frames, &scan.masks, &scan.dir, &shifts);
+        report.push(format!("Mesure (dév.) : désaccord des couleurs entre photos {d:.2}"));
+        let zero = vec![[0f32; 2]; tex_frames.len()];
+        let d0 = align::disagreement(&obj, &tex_frames, &scan.frames, &scan.masks, &scan.dir, &zero);
+        report.push(format!("Mesure (dév.) : sans décalage 2D {d0:.2}"));
     }
     if settings.make_glb {
         let mut moves: Vec<f32> = shifts.iter().map(|s| s[0].hypot(s[1])).collect();
@@ -529,7 +597,7 @@ fn train_splat_on_gpu(scan: &Scan, settings: Settings, work: &Path, r: &Reporter
     let pace_start: std::sync::Mutex<Option<(u32, Instant)>> = std::sync::Mutex::new(None);
     let train_dir = work.join("train");
     fs::create_dir_all(&train_dir)?;
-    r.at(0.03, 0.62, 0.0, "Préparation de la carte graphique", "Chargement des photos…".into());
+    r.at(0.07, 0.58, 0.0, "Préparation de la carte graphique", "Chargement des photos…".into());
     let scene_ply = train::train(
         scan,
         &train::TrainOptions { steps, max_resolution, max_splats: settings.max_splats },
@@ -562,7 +630,7 @@ fn train_splat_on_gpu(scan: &Scan, settings: Settings, work: &Path, r: &Reporter
             );
             !r.cancel.load(Ordering::Relaxed)
         },
-        |line| r.at(0.03, 0.62, 0.0, "Splat 3D sur la carte graphique", line),
+        |line| r.at(0.07, 0.58, 0.0, "Splat 3D sur la carte graphique", line),
     )?;
     report.push(format!(
         "Splat : {} itérations à {} px en {}{}",
