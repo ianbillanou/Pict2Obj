@@ -45,6 +45,8 @@ data class ScanMetadata(
     val frames: List<ScanFrame>,
     /** Pose of the printed marker sheet (row-major 4×4, sheet frame: x across, y up, z along), if used. */
     val worldFromSheet: FloatArray? = null,
+    /** Printed sheet: 1 = ten markers (first version), 2 = full-page ChArUco board. */
+    val sheetLayout: Int = 1,
 ) {
     val boxCenter: FloatArray get() = box.center(boxBase)
 
@@ -67,6 +69,8 @@ data class ScanMetadata(
             val worldFromSheet = sheetJson?.optJSONArray("world_from_sheet")?.takeIf { sheetUsed }?.let { rows ->
                 FloatArray(16) { k -> rows.getJSONArray(k / 4).getDouble(k % 4).toFloat() }
             }
+            // Scans made before the second sheet carry no layout: they used the first one.
+            val sheetLayout = sheetJson?.optInt("layout", 1)?.takeIf { it == 1 || it == 2 } ?: 1
             val framesJson = root.getJSONArray("frames")
             val frames = (0 until framesJson.length()).mapNotNull { i ->
                 val f = framesJson.getJSONObject(i)
@@ -86,7 +90,7 @@ data class ScanMetadata(
                     closeUp = f.optString("capture_pass") == "close",
                 )
             }.filter { it.image.exists() }
-            return ScanMetadata(box, FloatArray(3) { base.getDouble(it).toFloat() }, frames, worldFromSheet)
+            return ScanMetadata(box, FloatArray(3) { base.getDouble(it).toFloat() }, frames, worldFromSheet, sheetLayout)
         }
     }
 }

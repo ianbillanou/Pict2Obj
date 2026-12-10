@@ -60,6 +60,7 @@ inline Vec3 cameraCenter(const Camera& c) {
 
 inline float sampleAlpha(const View& v, float u, float w) {
     const int W = v.cam.width, H = v.cam.height;
+    if (W <= 0 || H <= 0 || v.alpha.size() < static_cast<size_t>(W) * H) return 0;  // no or broken mask
     if (u < 0 || w < 0 || u > W - 1 || w > H - 1) return 0;
     int x0 = static_cast<int>(u), y0 = static_cast<int>(w);
     int x1 = std::min(x0 + 1, W - 1), y1 = std::min(y0 + 1, H - 1);
@@ -71,6 +72,10 @@ inline float sampleAlpha(const View& v, float u, float w) {
 
 inline void sampleColor(const View& v, float u, float w, float* rgb) {
     const int W = v.cam.width, H = v.cam.height;
+    if (W <= 0 || H <= 0 || v.rgb.size() < static_cast<size_t>(W) * H * 3) {
+        rgb[0] = rgb[1] = rgb[2] = 255.f;
+        return;
+    }
     u = std::min(std::max(u, 0.0f), W - 1.001f);
     w = std::min(std::max(w, 0.0f), H - 1.001f);
     int x0 = static_cast<int>(u), y0 = static_cast<int>(w);

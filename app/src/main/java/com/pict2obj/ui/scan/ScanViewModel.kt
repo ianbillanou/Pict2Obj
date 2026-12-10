@@ -10,16 +10,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pict2obj.mesh.MeshBuilder
 import com.pict2obj.mesh.MeshFiles
-import com.pict2obj.recon.NativeSplat
-import com.pict2obj.recon.BrushTrainer
-import com.pict2obj.settings.MeshShape
 import com.pict2obj.settings.ReconSettings
 import com.pict2obj.mesh.NativeMesh
 import com.pict2obj.scans.DebugReport
-import com.pict2obj.recon.Reconstructor
-import com.pict2obj.recon.SplatQuality
-import com.pict2obj.recon.SplatCamera
-import com.pict2obj.recon.SplatModelFiles
 import com.pict2obj.scans.ScanRepository
 import com.pict2obj.studio.CutoutProcessor
 import com.pict2obj.studio.CutoutProgress
@@ -30,8 +23,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,12 +45,6 @@ interface ScanActions {
     fun createMesh()
     fun shareMeshFile()
     fun shareImage(image: Bitmap)
-    fun createModel()
-    fun selectSplatQuality(quality: SplatQuality)
-    fun orbit(dxPx: Float, dyPx: Float)
-    fun zoomBy(factor: Float)
-    fun shareModel()
-    fun shareModelImage()
     fun shareOne(frame: SpinFrame)
     fun shareSet(first: SpinFrame, count: Int)
 }
@@ -67,20 +52,9 @@ interface ScanActions {
 class ScanViewModel(application: Application, private val scanId: String) : AndroidViewModel(application), ScanActions {
     private val repository = ScanRepository(application)
     private val scanDir = repository.directory(scanId)
-    private val modelFiles = SplatModelFiles.of(scanDir)
     private val meshFiles = MeshFiles.of(scanDir)
     private var meshJob: Job? = null
     private var processing: Job? = null
-    private var training: Job? = null
-
-    // Guards the native viewer: renders run on a worker thread, close() on the main thread.
-    private val viewerLock = Any()
-    private var viewer: NativeSplat? = null
-    private var viewpoint: SplatModelFiles.Viewpoint? = null
-    private var azimuth = 0f
-    private var elevation = 20f
-    private var zoom = 1f
-    private val renderRequests = Channel<Unit>(Channel.CONFLATED)
 
     private val _uiState = MutableStateFlow(ScanUiState(scanId))
     val uiState: StateFlow<ScanUiState> = _uiState.asStateFlow()
@@ -89,18 +63,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
     val effects = _effects.receiveAsFlow()
 
     init {
-        viewModelScope.launch(Dispatchers.Default) {
-            if (BrushTrainer.usable(getApplication())) {
-                _uiState.update { it.copy(splatQuality = SplatQuality.Normal) }
-            } else if (BrushTrainer.available && ReconSettings.gpuSplat(getApplication())) {
-                DebugReport.event(scanDir, "Splat GPU: turned off, the app stopped during an earlier GPU training")
-            }
-        }
-        viewModelScope.launch(Dispatchers.Default) {
-            renderRequests.receiveAsFlow().conflate().collectLatest { renderViewer() }
-        }
         viewModelScope.launch {
-            if (withContext(Dispatchers.IO) { modelFiles.exists }) openViewer(selectTab = false)
             if (withContext(Dispatchers.IO) { meshFiles.exists }) {
                 _uiState.update { it.copy(mesh = MeshState.Ready(meshFiles.glb), tab = ScanTab.Mesh) }
             }
@@ -122,12 +85,10 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
     override fun processSimplified() = startCutout(simplified = true)
 
     private fun startCutout(simplified: Boolean) {
-        if (processing?.isActive == true || training?.isActive == true || meshJob?.isActive == true) return
-        closeViewer()
-        modelFiles.delete()
+        if (processing?.isActive == true || meshJob?.isActive == true) return
         meshFiles.delete()
         _uiState.update {
-            it.copy(model = ModelState.None, mesh = MeshState.None, tab = ScanTab.Photos, modelFrame = null)
+            it.copy(mesh = MeshState.None, tab = ScanTab.Photos)
         }
         processing = viewModelScope.launch {
             val processor = CutoutProcessor(getApplication())
@@ -176,19 +137,13 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                 val painting = ReconSettings.painting(app)
                 val grid = ReconSettings.grid(app)
                 val align = ReconSettings.alignPhotos(app)
-                val wantsSplat = ReconSettings.shape(app) == MeshShape.Splat
-                val splat = modelFiles.ply.takeIf { wantsSplat && it.isFile }
-                DebugReport.event(
-                    scanDir,
-                    "3D object: texture $texture, painting $painting, grid $grid, align $align, " +
-                        "shape ${if (splat != null) "splat" else if (wantsSplat) "hull (no splat yet)" else "hull"}",
-                )
+                DebugReport.event(scanDir, "3D object: texture $texture, painting $painting, grid $grid, align $align")
                 val options = NativeMesh.MeshOptions(
                     resolution = grid.resolution,
                     alignPasses = if (align) ALIGN_PASSES else 0,
                     sharpness = painting.sharpness,
                 )
-                val glb = MeshBuilder().build(scanDir, texture, options, splat)
+                val glb = MeshBuilder().build(scanDir, texture, options)
                 DebugReport.event(scanDir, "3D object: done in ${System.currentTimeMillis() - started} ms, ${glb.length() / 1024} KB")
                 _uiState.update { it.copy(mesh = MeshState.Ready(glb)) }
             } catch (e: CancellationException) {
@@ -234,112 +189,6 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                 _uiState.update { it.copy(isSharing = false) }
             }
         }
-    }
-
-    override fun selectSplatQuality(quality: SplatQuality) = _uiState.update { it.copy(splatQuality = quality) }
-
-    override fun createModel() {
-        if (training?.isActive == true || processing?.isActive == true) return
-        val quality = _uiState.value.splatQuality
-        training = viewModelScope.launch {
-            closeViewer()
-            _uiState.update { it.copy(model = ModelState.Training(0, 1, 0, null), tab = ScanTab.Splat, modelFrame = null) }
-            try {
-                var lastPreview: androidx.compose.ui.graphics.ImageBitmap? = null
-                val onProgress: (com.pict2obj.recon.TrainingProgress) -> Unit = { p ->
-                    p.preview?.let { lastPreview = it.asImageBitmap() }
-                    _uiState.update { it.copy(model = ModelState.Training(p.iteration, p.total, p.elapsedMs, lastPreview)) }
-                }
-                val started = System.currentTimeMillis()
-                DebugReport.event(scanDir, "Splat: start, quality=${quality ?: "CPU only"}")
-                val onGpu = quality != null && try {
-                    BrushTrainer(getApplication()).train(scanDir, quality, onProgress)
-                    DebugReport.event(scanDir, "Splat GPU: done in ${System.currentTimeMillis() - started} ms")
-                    true
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    Log.e(TAG, "GPU training failed, falling back to the CPU", e)
-                    DebugReport.error(scanDir, "Splat GPU: failed, falling back to the CPU", e)
-                    false
-                }
-                if (!onGpu) {
-                    Reconstructor().reconstruct(scanDir, onProgress)
-                    DebugReport.event(scanDir, "Splat CPU: done in ${System.currentTimeMillis() - started} ms")
-                }
-                openViewer()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                // Throwable: a native-library problem must not close the app.
-                Log.e(TAG, "Reconstruction failed", e)
-                DebugReport.error(scanDir, "Splat: failed", e)
-                _uiState.update { it.copy(model = ModelState.Failed) }
-            }
-        }
-    }
-
-    override fun orbit(dxPx: Float, dyPx: Float) {
-        azimuth -= dxPx * DEGREES_PER_PX
-        elevation = (elevation + dyPx * DEGREES_PER_PX).coerceIn(3f, 89f) // never below the table: it was not photographed
-        renderRequests.trySend(Unit)
-    }
-
-    override fun zoomBy(factor: Float) {
-        zoom = (zoom * factor).coerceIn(0.4f, 3f)
-        renderRequests.trySend(Unit)
-    }
-
-    override fun shareModel() = shareFiles { listOf(modelFiles.ply) to "application/octet-stream" }
-
-    override fun shareModelImage() {
-        viewModelScope.launch {
-            val image = withContext(Dispatchers.Default) { renderBitmap(SHARE_RENDER_SIZE) } ?: return@launch
-            shareImage(image)
-        }
-    }
-
-    private suspend fun openViewer(selectTab: Boolean = true) {
-        val opened = withContext(Dispatchers.IO) {
-            val vp = modelFiles.readViewpoint() ?: return@withContext null
-            NativeSplat.load(modelFiles.viewerModel)?.let { it to vp }
-        }
-        if (opened == null) {
-            _uiState.update { it.copy(model = ModelState.Failed) }
-            return
-        }
-        synchronized(viewerLock) {
-            viewer?.close()
-            viewer = opened.first
-            viewpoint = opened.second
-        }
-        azimuth = opened.second.azimuthDeg
-        elevation = opened.second.elevationDeg
-        zoom = 1f
-        _uiState.update { it.copy(model = ModelState.Ready, tab = if (selectTab) ScanTab.Splat else it.tab) }
-        renderRequests.trySend(Unit)
-    }
-
-    private fun renderViewer() {
-        val bitmap = renderBitmap(VIEWER_SIZE) ?: return
-        _uiState.update { it.copy(modelFrame = bitmap.asImageBitmap()) }
-    }
-
-    private fun renderBitmap(size: Int): Bitmap? = synchronized(viewerLock) {
-        val splat = viewer ?: return null
-        val vp = viewpoint ?: return null
-        val pixels = IntArray(size * size)
-        splat.render(SplatCamera.orbit(vp.target, azimuth, elevation, vp.distance / zoom, size), pixels)
-        Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
-    }
-
-    private fun closeViewer() = synchronized(viewerLock) {
-        viewer?.close()
-        viewer = null
-    }
-
-    override fun onCleared() {
-        closeViewer()
     }
 
     /** Shares [count] white-background photos evenly spread around the object, starting at [first]. */
@@ -395,8 +244,5 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
         private const val TAG = "ScanViewModel"
         private const val ALIGN_PASSES = 3
         private const val PREVIEW_SIZE = 512
-        private const val VIEWER_SIZE = 512
-        private const val SHARE_RENDER_SIZE = 1024
-        private const val DEGREES_PER_PX = 0.35f
     }
 }
