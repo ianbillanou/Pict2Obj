@@ -34,6 +34,10 @@ class HighResCamera(private val context: Context) {
     private var captureSession: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private val recent = ArrayDeque<Image>()
+    private var request: CaptureRequest.Builder? = null
+    private var aeLockAvailable = false
+    private var awbLockAvailable = false
+    @Volatile private var locksWanted = false
     @Volatile private var arActive = false
 
     /** Size of the extra stream, or null when only ARCore's stream is available. */
@@ -55,7 +59,10 @@ class HighResCamera(private val context: Context) {
         val cpu = session.cameraConfig.imageSize
         val manager = context.getSystemService(CameraManager::class.java)
         try {
-            val map = manager.getCameraCharacteristics(cameraId).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val characteristics = manager.getCameraCharacteristics(cameraId)
+            aeLockAvailable = characteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
+            awbLockAvailable = characteristics.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val aspect = cpu.width.toFloat() / cpu.height
             val best = map?.getOutputSizes(ImageFormat.YUV_420_888)
                 ?.filter { abs(it.width.toFloat() / it.height - aspect) < 0.02f && it.width > cpu.width }
@@ -102,6 +109,9 @@ class HighResCamera(private val context: Context) {
             if (withExtraStream) reader?.surface?.let { surfaces += it }
             surfaces.forEach { builder.addTarget(it) }
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            // Never lock on a fresh session: exposure has not converged yet (relocked in onActive).
+            applyLocks(builder, false)
+            request = builder
             val callback = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(cs: CameraCaptureSession) {
                     captureSession = cs
@@ -130,6 +140,8 @@ class HighResCamera(private val context: Context) {
                         session.resume()
                         arActive = true
                         shared.setCaptureCallback(captureCallback, handler)
+                        // Back from a pause during a capture: let exposure settle, then lock again.
+                        if (locksWanted) handler?.postDelayed({ if (locksWanted) setExposureLocked(true) }, RELOCK_DELAY_MS)
                     } catch (e: Exception) {
                         Log.e(TAG, "ARCore resume failed", e)
                         onError?.invoke("resume")
@@ -141,6 +153,33 @@ class HighResCamera(private val context: Context) {
             Log.e(TAG, "createCaptureSession failed", e)
             onError?.invoke(e.message ?: "capture session")
         }
+    }
+
+    /**
+     * Freezes (or releases) auto-exposure and auto white balance at their current values, so every
+     * photo of the scan has the same brightness and colours. Focus stays automatic.
+     * Returns false when the camera cannot lock them (or is not open in shared mode).
+     */
+    fun setExposureLocked(locked: Boolean): Boolean {
+        locksWanted = locked
+        val h = handler ?: return false
+        if (!aeLockAvailable && !awbLockAvailable) return false
+        h.post {
+            val builder = request ?: return@post
+            val cs = captureSession ?: return@post
+            try {
+                applyLocks(builder, locked)
+                cs.setRepeatingRequest(builder.build(), captureCallback, h)
+            } catch (e: Exception) {
+                Log.w(TAG, "Exposure lock failed", e)
+            }
+        }
+        return true
+    }
+
+    private fun applyLocks(builder: CaptureRequest.Builder, locked: Boolean) {
+        if (aeLockAvailable) builder.set(CaptureRequest.CONTROL_AE_LOCK, locked)
+        if (awbLockAvailable) builder.set(CaptureRequest.CONTROL_AWB_LOCK, locked)
     }
 
     private fun onImage(r: ImageReader) {
@@ -190,6 +229,7 @@ class HighResCamera(private val context: Context) {
             Log.w(TAG, "close capture session", e)
         }
         captureSession = null
+        request = null
         device?.close()
         device = null
         synchronized(recent) {
@@ -207,5 +247,6 @@ class HighResCamera(private val context: Context) {
         const val TAG = "HighResCamera"
         const val KEEP_IMAGES = 4
         const val MATCH_TOLERANCE_NS = 20_000_000L
+        const val RELOCK_DELAY_MS = 1000L
     }
 }

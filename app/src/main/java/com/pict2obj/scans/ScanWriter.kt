@@ -31,6 +31,9 @@ class ScanWriter(
     private val frames = JSONArray()
     private val records = ArrayList<PoseRecord>()
 
+    /** Exposure and white balance were frozen for the whole capture. */
+    @Volatile var exposureLocked = false
+
     val frameCount: Int get() = frames.length()
     val sheetFrameCount: Int get() = records.count { it.sheet != null }
 
@@ -173,6 +176,7 @@ class ScanWriter(
                 JSONObject()
                     .put("version", 4)
                     .put("full_resolution_stream", fullResolutionStream ?: JSONObject.NULL)
+                    .put("exposure_locked", exposureLocked)
                     .put("frames_note", "w/h/fl/cx/cy are per frame: full-resolution and ARCore (1080p) photos can be mixed; capture_pass = overview (whole object in frame) or close (detail, object may be cut by the image border)")
                     .put("poses", "transform_matrix: from the printed marker sheet when pose_source = sheet, else ARCore pose relative to the object anchor (frame of the anchor at capture start); arcore_transform_matrix = raw ARCore pose; sheet_transform_matrix = camera in the sheet frame (origin sheet centre, +Y up)")
                     .put("sheet", sheetInfo)

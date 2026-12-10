@@ -106,6 +106,7 @@ class CaptureEngine(
     private val repository: ScanRepository,
     context: Context,
     private val wantHighResolution: Boolean,
+    private val wantExposureLock: Boolean = true,
 ) : GLSurfaceView.Renderer {
     private val _state = MutableStateFlow(CaptureEngineState())
     val state: StateFlow<CaptureEngineState> = _state.asStateFlow()
@@ -291,6 +292,9 @@ class CaptureEngine(
         val base = boxBase(lastFrameTimestamp) ?: start.translation
         surface = DirectionCoverage()
         writer = ScanWriter(repository.newScanDirectory(), box, base, highRes.size?.let { "${it.width}x${it.height}" })
+        // Same brightness and colours on every photo: better texture, no visible seams.
+        val locked = wantExposureLock && sharedCamera && highRes.setExposureLocked(true)
+        writer?.exposureLocked = locked
         phase = CapturePhase.Capturing
         _state.update { it.copy(phase = CapturePhase.Capturing) }
     }

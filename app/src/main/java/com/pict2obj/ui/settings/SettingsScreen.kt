@@ -50,6 +50,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     BackHandler(onBack = onBack)
     var highRes by remember { mutableStateOf(CaptureSettings.highResolution(context)) }
+    var lockExposure by remember { mutableStateOf(CaptureSettings.lockExposure(context)) }
     var texture by remember { mutableStateOf(ReconSettings.textureQuality(context)) }
     var gpu by remember { mutableStateOf(ReconSettings.gpuSplat(context)) }
     var align by remember { mutableStateOf(ReconSettings.alignPhotos(context)) }
@@ -63,6 +64,11 @@ fun SettingsScreen(onBack: () -> Unit) {
         onHighRes = {
             highRes = it
             CaptureSettings.setHighResolution(context, it)
+        },
+        lockExposure = lockExposure,
+        onLockExposure = {
+            lockExposure = it
+            CaptureSettings.setLockExposure(context, it)
         },
         texture = texture,
         onTexture = {
@@ -95,6 +101,8 @@ fun SettingsScreen(onBack: () -> Unit) {
 private fun SettingsContent(
     highRes: Boolean,
     onHighRes: (Boolean) -> Unit,
+    lockExposure: Boolean,
+    onLockExposure: (Boolean) -> Unit,
     texture: TextureQuality,
     onTexture: (TextureQuality) -> Unit,
     object3d: Object3dSettings,
@@ -121,6 +129,12 @@ private fun SettingsContent(
                 hint = stringResource(R.string.home_high_res_hint),
                 checked = highRes,
                 onChange = onHighRes,
+            )
+            SwitchRow(
+                title = stringResource(R.string.settings_lock_exposure),
+                hint = stringResource(if (highRes) R.string.settings_lock_exposure_hint else R.string.settings_lock_exposure_needs_high_res),
+                checked = lockExposure,
+                onChange = onLockExposure,
             )
 
             HorizontalDivider()
