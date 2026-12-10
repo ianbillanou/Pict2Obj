@@ -28,24 +28,31 @@ android {
         }
     }
 
-    // Personal-use key committed on purpose: every CI build must be signed with the same key,
-    // otherwise Android refuses to install an update over the previous APK.
+    // Signing key kept out of the (public) repository: CI writes it from the GitHub secrets
+    // SIGNING_KEYSTORE_B64 / SIGNING_PASSWORD and passes its path here. Every published build must
+    // use the same key, otherwise Android refuses to install an update over the previous APK.
+    // Without the secrets (local build), the standard debug key is used.
+    val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+    val keystorePassword = System.getenv("SIGNING_PASSWORD")
+    val hasKey = !keystorePath.isNullOrBlank() && !keystorePassword.isNullOrBlank() && file(keystorePath).exists()
     signingConfigs {
-        create("shared") {
-            storeFile = file("signing.keystore")
-            storePassword = "pict2obj"
-            keyAlias = "pict2obj"
-            keyPassword = "pict2obj"
+        if (hasKey) {
+            create("shared") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = "pict2obj"
+                keyPassword = keystorePassword
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("shared")
+            signingConfig = signingConfigs.getByName(if (hasKey) "shared" else "debug")
         }
         debug {
-            signingConfig = signingConfigs.getByName("shared")
+            if (hasKey) signingConfig = signingConfigs.getByName("shared")
         }
     }
 
