@@ -53,6 +53,8 @@ class ScanWriter(
         timestampNs: Long,
         pass: String,
         imageSource: String,
+        /** Camera2 capture result of this frame (focus distance, exposure, lens distortion), if known. */
+        camera: JSONObject? = null,
     ) {
         val name = "frame_%03d.jpg".format(frames.length())
         File(imagesDir, name).outputStream().use { out ->
@@ -75,6 +77,7 @@ class ScanWriter(
                 .put("timestamp_ns", timestampNs)
                 .put("capture_pass", pass)
                 .put("image_source", imageSource)
+                .apply { if (camera != null) put("camera", camera) }
                 .apply {
                     if (sheet != null) {
                         put("sheet_transform_matrix", rowMajor(sheet.cameraToSheet))
