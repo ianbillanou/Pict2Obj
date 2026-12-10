@@ -1,0 +1,684 @@
+//! Step 2: solid object from the splat. The gaussians give an occupancy field in the capture
+//! box; every photo then "sees through" the empty space in front of the surfaces (space
+//! carving), which keeps hollows and concave parts, unlike a silhouette hull. The remaining
+//! solid becomes a smooth triangle mesh (surface nets), simplified to the requested size.
+
+use crate::scan::{Frame, ObjectBox, PhoneMask, Plane, Scan};
+use crate::splat::Gaussian;
+use anyhow::{Result, bail};
+use glam::{Mat3, Vec3};
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Voxel grid aligned with the capture box (box-local axes, metres).
+pub struct Grid {
+    pub nx: usize,
+    pub ny: usize,
+    pub nz: usize,
+    pub vs: f32,
+    pub min: Vec3,
+    pub object_box: ObjectBox,
+    sin: f32,
+    cos: f32,
+}
+
+impl Grid {
+    pub fn new(object_box: ObjectBox, margin: f32, resolution: usize) -> Self {
+        let e = object_box.crop_half_extents(margin);
+        let min = Vec3::new(-e.x, -0.01, -e.z);
+        let size = Vec3::new(2.0 * e.x, e.y + 0.01, 2.0 * e.z);
+        let vs = size.max_element() / resolution.max(16) as f32;
+        let dim = |s: f32| ((s / vs).ceil() as usize).max(4);
+        let (sin, cos) = object_box.yaw.sin_cos();
+        Self { nx: dim(size.x), ny: dim(size.y), nz: dim(size.z), vs, min, object_box, sin, cos }
+    }
+
+    pub fn len(&self) -> usize {
+        self.nx * self.ny * self.nz
+    }
+
+    #[inline]
+    pub fn idx(&self, i: usize, j: usize, k: usize) -> usize {
+        (k * self.ny + j) * self.nx + i
+    }
+
+    /// Continuous voxel coordinates (voxel centres at integers) to world.
+    #[inline]
+    pub fn world(&self, x: f32, y: f32, z: f32) -> Vec3 {
+        let l = self.min + (Vec3::new(x, y, z) + 0.5) * self.vs;
+        self.object_box.base + Vec3::new(l.x * self.cos - l.z * self.sin, l.y, l.x * self.sin + l.z * self.cos)
+    }
+
+    /// World to continuous voxel coordinates.
+    #[inline]
+    pub fn voxel(&self, p: Vec3) -> Vec3 {
+        let v = p - self.object_box.base;
+        let l = Vec3::new(v.x * self.cos + v.z * self.sin, v.y, -v.x * self.sin + v.z * self.cos);
+        (l - self.min) / self.vs - 0.5
+    }
+
+    fn contains_voxel(&self, v: Vec3) -> bool {
+        v.x >= -0.5 && v.y >= -0.5 && v.z >= -0.5 && v.x < self.nx as f32 - 0.5 && v.y < self.ny as f32 - 0.5 && v.z < self.nz as f32 - 0.5
+    }
+}
+
+pub struct Mesh {
+    pub position: Vec<Vec3>,
+    pub normal: Vec<Vec3>,
+    pub index: Vec<u32>,
+}
+
+pub struct MeshOptions {
+    pub resolution: usize,
+    pub target_triangles: usize,
+    /// Everything closer than this to the support plane is removed (metres).
+    pub cut_above_plane: f32,
+}
+
+pub struct Solid {
+    pub grid: Grid,
+    /// Coarse blocks of `block` voxels that contain or touch the solid (splat cleaning).
+    near: Vec<bool>,
+    block: usize,
+    bx: usize,
+    by: usize,
+    bz: usize,
+}
+
+impl Solid {
+    /// True when `p` is within about one block of the solid.
+    pub fn is_near(&self, p: Vec3) -> bool {
+        let v = self.grid.voxel(p);
+        if !self.grid.contains_voxel(v) {
+            return false;
+        }
+        let b = self.block as f32;
+        let (i, j, k) = ((v.x.max(0.0) / b) as usize, (v.y.max(0.0) / b) as usize, (v.z.max(0.0) / b) as usize);
+        self.near[(k.min(self.bz - 1) * self.by + j.min(self.by - 1)) * self.bx + i.min(self.bx - 1)]
+    }
+}
+
+const MARGIN: f32 = 0.15;
+
+/// Builds the mesh; `progress(fraction, label)` is called along the way.
+pub fn build(
+    scan: &Scan,
+    gaussians: &[Gaussian],
+    options: &MeshOptions,
+    progress: &(dyn Fn(f32, &str) + Sync),
+) -> Result<(Mesh, Solid)> {
+    let grid = Grid::new(scan.object_box, MARGIN, options.resolution);
+    progress(0.0, "Champ d'occupation");
+    let alpha = occupancy(&grid, gaussians);
+    progress(0.25, "Découpe de l'espace vide par les photos");
+    let mut solid = carve(&grid, &alpha, &scan.frames, &scan.plane, options.cut_above_plane, &|f| {
+        progress(0.25 + 0.35 * f, "Découpe de l'espace vide par les photos")
+    });
+    if !scan.masks.is_empty() {
+        progress(0.6, "Découpe par les détourages du téléphone");
+        carve_with_masks(&grid, &mut solid, &scan.frames, &scan.masks);
+    }
+    progress(0.65, "Nettoyage des morceaux isolés");
+    let kept = keep_main_parts(&grid, &mut solid);
+    if kept == 0 {
+        bail!("Aucun objet trouvé dans la boîte de capture");
+    }
+    let near = near_blocks(&grid, &solid);
+    progress(0.7, "Surface");
+    let field = blur(&grid, solid.iter().map(|&s| if s { 1.0 } else { 0.0 }).collect());
+    drop(solid);
+    let mut mesh = surface_nets(&grid, &field, 0.5);
+    drop(field);
+    if mesh.index.len() < 3 * 4 {
+        bail!("Surface de l'objet introuvable");
+    }
+    progress(0.85, "Lissage");
+    taubin_smooth(&mut mesh, 6);
+    compute_normals(&mut mesh);
+    snap_to_splat(&grid, &alpha, &scan.plane, options.cut_above_plane, &mut mesh);
+    drop(alpha);
+    taubin_smooth(&mut mesh, 2);
+    progress(0.9, "Simplification");
+    simplify(&mut mesh, options.target_triangles);
+    compute_normals(&mut mesh);
+    progress(1.0, "Maillage terminé");
+    let block = ((0.003 / grid.vs).ceil() as usize).max(1);
+    let (bx, by, bz) = (grid.nx.div_ceil(block), grid.ny.div_ceil(block), grid.nz.div_ceil(block));
+    Ok((mesh, Solid { grid, near, block, bx, by, bz }))
+}
+
+struct Prepared {
+    mean: Vec3,
+    inv: Mat3,
+    opacity: f32,
+    lo: [usize; 3],
+    hi: [usize; 3],
+}
+
+/// Occupancy α = 1 − Π(1 − oᵢ·Gᵢ) of the gaussians at every voxel centre.
+fn occupancy(grid: &Grid, gaussians: &[Gaussian]) -> Vec<f32> {
+    let vs = grid.vs;
+    let extent = vs * grid.nx.max(grid.ny).max(grid.nz) as f32;
+    let dims = [grid.nx, grid.ny, grid.nz];
+    let prepared: Vec<Prepared> = gaussians
+        .par_iter()
+        .filter_map(|g| {
+            if !(g.opacity >= 0.02) || !g.mean.is_finite() || !g.scale.is_finite() {
+                return None;
+            }
+            let s = g.scale.max(Vec3::splat(0.6 * vs));
+            let r = 3.0 * s.max_element();
+            if r > 0.25 * extent {
+                return None; // huge background blobs
+            }
+            let c = grid.voxel(g.mean);
+            let rv = r / vs;
+            let mut lo = [0usize; 3];
+            let mut hi = [0usize; 3];
+            for a in 0..3 {
+                let l = (c[a] - rv).ceil().max(0.0);
+                let h = (c[a] + rv).floor().min(dims[a] as f32 - 1.0);
+                if l > h {
+                    return None;
+                }
+                lo[a] = l as usize;
+                hi[a] = h as usize;
+            }
+            let inv_s2 = Vec3::ONE / (s * s);
+            let inv = g.rot * Mat3::from_diagonal(inv_s2) * g.rot.transpose();
+            Some(Prepared { mean: g.mean, inv, opacity: g.opacity.min(0.99), lo, hi })
+        })
+        .collect();
+
+    let slab = (grid.nz / (rayon::current_num_threads() * 4)).max(1);
+    let slabs = grid.nz.div_ceil(slab);
+    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); slabs];
+    for (n, p) in prepared.iter().enumerate() {
+        for b in (p.lo[2] / slab)..=(p.hi[2] / slab).min(slabs - 1) {
+            buckets[b].push(n as u32);
+        }
+    }
+    let plane_size = grid.nx * grid.ny;
+    let mut density = vec![0f32; grid.len()];
+    density.par_chunks_mut(plane_size * slab).enumerate().for_each(|(b, chunk)| {
+        let k_start = b * slab;
+        let k_end = k_start + chunk.len() / plane_size; // exclusive
+        for &n in &buckets[b] {
+            let p = &prepared[n as usize];
+            for k in p.lo[2].max(k_start)..=p.hi[2].min(k_end - 1) {
+                for j in p.lo[1]..=p.hi[1] {
+                    for i in p.lo[0]..=p.hi[0] {
+                        let d = grid.world(i as f32, j as f32, k as f32) - p.mean;
+                        let q = d.dot(p.inv * d);
+                        if q < 9.0 {
+                            let a = p.opacity * (-0.5 * q).exp();
+                            chunk[((k - k_start) * grid.ny + j) * grid.nx + i] -= (1.0 - a).ln();
+                        }
+                    }
+                }
+            }
+        }
+    });
+    density.par_iter_mut().for_each(|d| *d = 1.0 - (-*d).exp());
+    density
+}
+
+/// Space carving: a voxel is empty when some photo sees past it (the first surface along its
+/// line of sight is farther away). Returns the solid voxels.
+fn carve(grid: &Grid, alpha: &[f32], frames: &[Frame], plane: &Plane, cut: f32, progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
+    let vs = grid.vs;
+    // Start: empty below the cut plane and outside the crop shape.
+    let mut free: Vec<bool> = (0..grid.len())
+        .into_par_iter()
+        .map(|n| {
+            let i = n % grid.nx;
+            let j = (n / grid.nx) % grid.ny;
+            let k = n / (grid.nx * grid.ny);
+            let p = grid.world(i as f32, j as f32, k as f32);
+            plane.height(p) < cut || !grid.object_box.contains(p, MARGIN)
+        })
+        .collect();
+    // Occupied voxels with at least one empty neighbour: the ones a photo can see first.
+    let is_occ = |n: usize| alpha[n] > 0.5;
+    let occupied: Vec<Vec3> = (0..grid.len())
+        .into_par_iter()
+        .filter(|&n| {
+            if !is_occ(n) {
+                return false;
+            }
+            let i = n % grid.nx;
+            let j = (n / grid.nx) % grid.ny;
+            let k = n / (grid.nx * grid.ny);
+            let row = grid.nx;
+            let slice = grid.nx * grid.ny;
+            i == 0 || j == 0 || k == 0 || i + 1 == grid.nx || j + 1 == grid.ny || k + 1 == grid.nz
+                || !is_occ(n - 1) || !is_occ(n + 1) || !is_occ(n - row) || !is_occ(n + row)
+                || !is_occ(n - slice) || !is_occ(n + slice)
+        })
+        .map(|n| {
+            let i = n % grid.nx;
+            let j = (n / grid.nx) % grid.ny;
+            let k = n / (grid.nx * grid.ny);
+            grid.world(i as f32, j as f32, k as f32)
+        })
+        .collect();
+    if occupied.is_empty() {
+        return vec![false; grid.len()];
+    }
+    let center = grid.object_box.center();
+    // Strictly in front of the first surface voxel (whose centre the depth map holds).
+    let margin = 0.75 * vs;
+    let plane_size = grid.nx * grid.ny;
+    for (n, f) in frames.iter().enumerate() {
+        progress(n as f32 / frames.len() as f32);
+        let distance = (f.eye() - center).length().max(0.01);
+        let scale = (1.2 * distance / (f.fx.max(1.0) * vs)).clamp(0.02, 1.0);
+        let w = ((f.w as f32 * scale).ceil() as usize).max(1);
+        let h = ((f.h as f32 * scale).ceil() as usize).max(1);
+        let fx = f.fx * scale;
+        let zbuf: Vec<AtomicU32> = (0..w * h).map(|_| AtomicU32::new(f32::INFINITY.to_bits())).collect();
+        occupied.par_iter().for_each(|&p| {
+            let Some((u, v, z)) = f.project(p, scale) else { return };
+            let r = (0.9 * fx * vs / z).max(0.5);
+            let (x0, x1) = ((u - r).floor().max(0.0), (u + r).floor().min(w as f32 - 1.0));
+            let (y0, y1) = ((v - r).floor().max(0.0), (v + r).floor().min(h as f32 - 1.0));
+            if x0 > x1 || y0 > y1 {
+                return;
+            }
+            let bits = z.to_bits(); // positive floats sort like their bits
+            for y in y0 as usize..=y1 as usize {
+                for x in x0 as usize..=x1 as usize {
+                    zbuf[y * w + x].fetch_min(bits, Ordering::Relaxed);
+                }
+            }
+        });
+        let depth: Vec<f32> = zbuf.into_iter().map(|a| f32::from_bits(a.into_inner())).collect();
+        free.par_chunks_mut(plane_size).enumerate().for_each(|(k, slice)| {
+            for j in 0..grid.ny {
+                for i in 0..grid.nx {
+                    let cell = &mut slice[j * grid.nx + i];
+                    if *cell {
+                        continue;
+                    }
+                    let p = grid.world(i as f32, j as f32, k as f32);
+                    let Some((u, v, z)) = f.project(p, scale) else { continue };
+                    if u < 0.0 || v < 0.0 || u >= w as f32 || v >= h as f32 {
+                        continue;
+                    }
+                    let (px, py) = (u as usize, v as usize);
+                    let mut nearest = f32::INFINITY;
+                    for y in py.saturating_sub(1)..=(py + 1).min(h - 1) {
+                        for x in px.saturating_sub(1)..=(px + 1).min(w - 1) {
+                            nearest = nearest.min(depth[y * w + x]);
+                        }
+                    }
+                    if z < nearest - margin {
+                        *cell = true;
+                    }
+                }
+            }
+        });
+    }
+    progress(1.0);
+    free.par_iter_mut().for_each(|f| *f = !*f);
+    free
+}
+
+/// When the zip holds the phone's cut-outs: a voxel that most of the photos seeing it place
+/// in the background (outside the cut-out) is empty. This removes the specks that a short
+/// training leaves around the object. A majority is needed, so a cut-out that misses part of
+/// the object in a few photos does not cut it.
+fn carve_with_masks(grid: &Grid, solid: &mut [bool], frames: &[Frame], masks: &[PhoneMask]) {
+    let plane_size = grid.nx * grid.ny;
+    solid.par_chunks_mut(plane_size).enumerate().for_each(|(k, slice)| {
+        for j in 0..grid.ny {
+            for i in 0..grid.nx {
+                let cell = &mut slice[j * grid.nx + i];
+                if !*cell {
+                    continue;
+                }
+                let p = grid.world(i as f32, j as f32, k as f32);
+                let (mut seen, mut background) = (0u32, 0u32);
+                for m in masks {
+                    let Some((u, v, _)) = frames[m.frame].project(p, 1.0) else { continue };
+                    if let Some(a) = m.at(u, v) {
+                        seen += 1;
+                        background += u32::from(a < 64);
+                    }
+                }
+                if seen >= 4 && background * 3 >= seen * 2 {
+                    *cell = false;
+                }
+            }
+        }
+    });
+}
+
+/// Keeps the biggest connected part of the solid (and parts at least 10 % of its size).
+/// Returns the number of voxels kept.
+fn keep_main_parts(grid: &Grid, solid: &mut [bool]) -> usize {
+    let mut label = vec![0u32; grid.len()];
+    let mut sizes: Vec<usize> = vec![0];
+    let mut queue: Vec<usize> = Vec::new();
+    for start in 0..grid.len() {
+        if !solid[start] || label[start] != 0 {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        let mut count = 0;
+        label[start] = id;
+        queue.clear();
+        queue.push(start);
+        while let Some(n) = queue.pop() {
+            count += 1;
+            let i = n % grid.nx;
+            let j = (n / grid.nx) % grid.ny;
+            let k = n / (grid.nx * grid.ny);
+            let mut visit = |m: usize| {
+                if solid[m] && label[m] == 0 {
+                    label[m] = id;
+                    queue.push(m);
+                }
+            };
+            if i > 0 { visit(n - 1) }
+            if i + 1 < grid.nx { visit(n + 1) }
+            if j > 0 { visit(n - grid.nx) }
+            if j + 1 < grid.ny { visit(n + grid.nx) }
+            if k > 0 { visit(n - grid.nx * grid.ny) }
+            if k + 1 < grid.nz { visit(n + grid.nx * grid.ny) }
+        }
+        sizes.push(count);
+    }
+    let biggest = sizes.iter().copied().max().unwrap_or(0);
+    if biggest == 0 {
+        return 0;
+    }
+    let keep: Vec<bool> = sizes.iter().map(|&s| s > 0 && s * 10 >= biggest).collect();
+    let mut kept = 0;
+    for (s, &l) in solid.iter_mut().zip(&label) {
+        *s = *s && keep[l as usize];
+        kept += usize::from(*s);
+    }
+    kept
+}
+
+fn near_blocks(grid: &Grid, solid: &[bool]) -> Vec<bool> {
+    let block = ((0.003 / grid.vs).ceil() as usize).max(1);
+    let (bx, by, bz) = (grid.nx.div_ceil(block), grid.ny.div_ceil(block), grid.nz.div_ceil(block));
+    let mut has = vec![false; bx * by * bz];
+    for k in 0..grid.nz {
+        for j in 0..grid.ny {
+            for i in 0..grid.nx {
+                if solid[grid.idx(i, j, k)] {
+                    has[((k / block) * by + j / block) * bx + i / block] = true;
+                }
+            }
+        }
+    }
+    let mut near = vec![false; has.len()];
+    for k in 0..bz {
+        for j in 0..by {
+            for i in 0..bx {
+                if !has[(k * by + j) * bx + i] {
+                    continue;
+                }
+                for c in k.saturating_sub(1)..=(k + 1).min(bz - 1) {
+                    for b in j.saturating_sub(1)..=(j + 1).min(by - 1) {
+                        for a in i.saturating_sub(1)..=(i + 1).min(bx - 1) {
+                            near[(c * by + b) * bx + a] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    near
+}
+
+/// Separable [1 4 6 4 1]/16 blur along the three axes (rounds off the voxel steps).
+fn blur(grid: &Grid, mut field: Vec<f32>) -> Vec<f32> {
+    const W: [f32; 5] = [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
+    let (nx, ny, nz) = (grid.nx, grid.ny, grid.nz);
+    let at = |len: usize, x: isize| x.clamp(0, len as isize - 1) as usize;
+    // x
+    field.par_chunks_mut(nx).for_each(|row| {
+        let src = row.to_vec();
+        for (i, out) in row.iter_mut().enumerate() {
+            *out = (0..5).map(|t| W[t] * src[at(nx, i as isize + t as isize - 2)]).sum();
+        }
+    });
+    // y
+    field.par_chunks_mut(nx * ny).for_each(|slice| {
+        let src = slice.to_vec();
+        for j in 0..ny {
+            for i in 0..nx {
+                slice[j * nx + i] = (0..5).map(|t| W[t] * src[at(ny, j as isize + t as isize - 2) * nx + i]).sum();
+            }
+        }
+    });
+    // z
+    let src = field.clone();
+    field.par_chunks_mut(nx * ny).enumerate().for_each(|(k, slice)| {
+        for (n, out) in slice.iter_mut().enumerate() {
+            *out = (0..5).map(|t| W[t] * src[at(nz, k as isize + t as isize - 2) * nx * ny + n]).sum();
+        }
+    });
+    field
+}
+
+/// Surface nets: one vertex per cell crossed by the iso-surface, one quad per crossed edge.
+fn surface_nets(grid: &Grid, field: &[f32], iso: f32) -> Mesh {
+    let (nx, ny, nz) = (grid.nx, grid.ny, grid.nz);
+    let mut cell_vertex: HashMap<usize, u32> = HashMap::new();
+    let mut position = Vec::new();
+    const CORNERS: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+    const EDGES: [[usize; 2]; 12] = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+    for k in 0..nz - 1 {
+        for j in 0..ny - 1 {
+            for i in 0..nx - 1 {
+                let mut v = [0f32; 8];
+                let mut inside = 0;
+                for (c, o) in CORNERS.iter().enumerate() {
+                    v[c] = field[grid.idx(i + o[0], j + o[1], k + o[2])];
+                    inside += usize::from(v[c] > iso);
+                }
+                if inside == 0 || inside == 8 {
+                    continue;
+                }
+                let mut sum = Vec3::ZERO;
+                let mut n = 0.0f32;
+                for e in EDGES {
+                    let (a, b) = (v[e[0]], v[e[1]]);
+                    if (a > iso) != (b > iso) {
+                        let t = ((iso - a) / (b - a)).clamp(0.0, 1.0);
+                        let pa = Vec3::new(CORNERS[e[0]][0] as f32, CORNERS[e[0]][1] as f32, CORNERS[e[0]][2] as f32);
+                        let pb = Vec3::new(CORNERS[e[1]][0] as f32, CORNERS[e[1]][1] as f32, CORNERS[e[1]][2] as f32);
+                        sum += pa + (pb - pa) * t;
+                        n += 1.0;
+                    }
+                }
+                let local = sum / n.max(1.0);
+                cell_vertex.insert(grid.idx(i, j, k), position.len() as u32);
+                position.push(grid.world(i as f32 + local.x, j as f32 + local.y, k as f32 + local.z));
+            }
+        }
+    }
+    let mut index = Vec::new();
+    let cell = |i: usize, j: usize, k: usize| cell_vertex.get(&grid.idx(i, j, k)).copied();
+    for k in 1..nz - 1 {
+        for j in 1..ny - 1 {
+            for i in 1..nx - 1 {
+                let here = field[grid.idx(i, j, k)] > iso;
+                for axis in 0..3 {
+                    let (ni, nj, nk) = match axis {
+                        0 => (i + 1, j, k),
+                        1 => (i, j + 1, k),
+                        _ => (i, j, k + 1),
+                    };
+                    if ni >= nx || nj >= ny || nk >= nz {
+                        continue;
+                    }
+                    if here == (field[grid.idx(ni, nj, nk)] > iso) {
+                        continue;
+                    }
+                    // The four cells around the edge, in order around it.
+                    let quad = match axis {
+                        0 => [cell(i, j - 1, k - 1), cell(i, j, k - 1), cell(i, j, k), cell(i, j - 1, k)],
+                        1 => [cell(i - 1, j, k - 1), cell(i, j, k - 1), cell(i, j, k), cell(i - 1, j, k)],
+                        _ => [cell(i - 1, j - 1, k), cell(i, j - 1, k), cell(i, j, k), cell(i - 1, j, k)],
+                    };
+                    let [Some(a), Some(mut b), Some(c), Some(mut d)] = quad else { continue };
+                    // Outward = from inside to outside along the edge, in world axes.
+                    let step = grid.world(ni as f32, nj as f32, nk as f32) - grid.world(i as f32, j as f32, k as f32);
+                    let outward = if here { step } else { -step };
+                    let (pa, pb, pc) = (position[a as usize], position[b as usize], position[c as usize]);
+                    if (pb - pa).cross(pc - pa).dot(outward) < 0.0 {
+                        std::mem::swap(&mut b, &mut d);
+                    }
+                    index.extend_from_slice(&[a, b, c, a, c, d]);
+                }
+            }
+        }
+    }
+    let normal = vec![Vec3::Y; position.len()];
+    Mesh { position, normal, index }
+}
+
+/// Trilinear sample of a voxel field (continuous voxel coordinates), 0 outside.
+fn sample(grid: &Grid, field: &[f32], v: Vec3) -> f32 {
+    if !(v.x >= 0.0 && v.y >= 0.0 && v.z >= 0.0) {
+        return 0.0;
+    }
+    let (i, j, k) = (v.x as usize, v.y as usize, v.z as usize);
+    if i + 1 >= grid.nx || j + 1 >= grid.ny || k + 1 >= grid.nz {
+        return 0.0;
+    }
+    let (fx, fy, fz) = (v.x - i as f32, v.y - j as f32, v.z - k as f32);
+    let at = |a: usize, b: usize, c: usize| field[grid.idx(a, b, c)];
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let x00 = lerp(at(i, j, k), at(i + 1, j, k), fx);
+    let x10 = lerp(at(i, j + 1, k), at(i + 1, j + 1, k), fx);
+    let x01 = lerp(at(i, j, k + 1), at(i + 1, j, k + 1), fx);
+    let x11 = lerp(at(i, j + 1, k + 1), at(i + 1, j + 1, k + 1), fx);
+    lerp(lerp(x00, x10, fy), lerp(x01, x11, fy), fz)
+}
+
+/// The carved solid is a little larger than the object (the depth maps are conservative).
+/// Moves every vertex along its normal onto the splat's surface layer: coming from outside,
+/// the first place where the occupancy passes 0.5, then up to its peak (the gaussians'
+/// centres). Vertices with no such layer nearby stay where they are.
+fn snap_to_splat(grid: &Grid, alpha: &[f32], plane: &Plane, cut: f32, mesh: &mut Mesh) {
+    let vs = grid.vs;
+    let step = 0.25 * vs;
+    let reach = 4.0 * vs;
+    let normals = &mesh.normal;
+    mesh.position.par_iter_mut().enumerate().for_each(|(n, p)| {
+        let normal = normals[n];
+        if normal.length_squared() < 0.5 {
+            return;
+        }
+        // The support (below the cut) does not count: the flat bottom stays on the cut.
+        let at = |t: f32| {
+            let q = *p + normal * t;
+            if plane.height(q) < cut { 0.0 } else { sample(grid, alpha, grid.voxel(q)) }
+        };
+        let mut t = reach;
+        while t > -reach && at(t) < 0.5 {
+            t -= step;
+        }
+        if t <= -reach {
+            return;
+        }
+        let mut best = (t, at(t));
+        let mut u = t - step;
+        while u > t - 2.0 * vs && u > -reach {
+            let a = at(u);
+            if a < best.1 {
+                break;
+            }
+            best = (u, a);
+            u -= step;
+        }
+        *p += normal * best.0;
+    });
+}
+
+fn neighbours(mesh: &Mesh) -> Vec<Vec<u32>> {
+    let mut nbr: Vec<Vec<u32>> = vec![Vec::new(); mesh.position.len()];
+    for t in mesh.index.chunks_exact(3) {
+        for e in 0..3 {
+            let (a, b) = (t[e], t[(e + 1) % 3]);
+            nbr[a as usize].push(b);
+            nbr[b as usize].push(a);
+        }
+    }
+    nbr.par_iter_mut().for_each(|l| {
+        l.sort_unstable();
+        l.dedup();
+    });
+    nbr
+}
+
+/// Taubin smoothing: removes the voxel steps without shrinking the object.
+fn taubin_smooth(mesh: &mut Mesh, iterations: usize) {
+    let nbr = neighbours(mesh);
+    for _ in 0..iterations {
+        for factor in [0.5f32, -0.53] {
+            let pos = &mesh.position;
+            let next: Vec<Vec3> = (0..pos.len())
+                .into_par_iter()
+                .map(|i| {
+                    let l = &nbr[i];
+                    if l.is_empty() {
+                        return pos[i];
+                    }
+                    let avg = l.iter().map(|&j| pos[j as usize]).sum::<Vec3>() / l.len() as f32;
+                    pos[i] + (avg - pos[i]) * factor
+                })
+                .collect();
+            mesh.position = next;
+        }
+    }
+}
+
+fn simplify(mesh: &mut Mesh, target_triangles: usize) {
+    let triangles = mesh.index.len() / 3;
+    if triangles <= target_triangles.max(1000) {
+        return;
+    }
+    let flat: Vec<f32> = mesh.position.iter().flat_map(|p| [p.x, p.y, p.z]).collect();
+    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(flat.as_ptr().cast::<u8>(), flat.len() * 4) };
+    let Ok(adapter) = meshopt::VertexDataAdapter::new(bytes, 12, 0) else { return };
+    let simplified = meshopt::simplify(&mesh.index, &adapter, target_triangles * 3, 0.05, meshopt::SimplifyOptions::None, None);
+    if simplified.len() < 3 * 4 {
+        return;
+    }
+    // Drop the vertices no longer used.
+    let mut remap = vec![u32::MAX; mesh.position.len()];
+    let mut position = Vec::new();
+    let mut index = Vec::with_capacity(simplified.len());
+    for &v in &simplified {
+        let r = &mut remap[v as usize];
+        if *r == u32::MAX {
+            *r = position.len() as u32;
+            position.push(mesh.position[v as usize]);
+        }
+        index.push(*r);
+    }
+    mesh.normal = vec![Vec3::Y; position.len()];
+    mesh.position = position;
+    mesh.index = index;
+}
+
+pub fn compute_normals(mesh: &mut Mesh) {
+    let mut n = vec![Vec3::ZERO; mesh.position.len()];
+    for t in mesh.index.chunks_exact(3) {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        let face = (mesh.position[b] - mesh.position[a]).cross(mesh.position[c] - mesh.position[a]);
+        n[a] += face;
+        n[b] += face;
+        n[c] += face;
+    }
+    mesh.normal = n.into_iter().map(|v| v.try_normalize().unwrap_or(Vec3::Y)).collect();
+}

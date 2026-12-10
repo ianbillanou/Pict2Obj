@@ -1,0 +1,28 @@
+# Pict2Obj PC: Windows app that rebuilds a scanned object from the phone's zip (Gaussian
+# Splatting on the GPU with Brush, then a textured mesh). Built inside a checkout of Brush
+# (https://github.com/ArthurBrussee/brush, Apache-2.0) so its pinned dependencies apply:
+# see tools/build_windows.sh.
+[package]
+name = "pict2obj-pc"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "Pict2Obj-PC"
+path = "src/main.rs"
+
+[dependencies]
+brush-process.path = "../../crates/brush-process"
+tokio = { workspace = true, features = ["io-util", "rt", "rt-multi-thread"] }
+tokio-stream.workspace = true
+egui.workspace = true
+eframe.workspace = true
+glam.workspace = true
+rayon.workspace = true
+anyhow.workspace = true
+rfd = "0.17"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde_json = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+meshopt = "0.7"
