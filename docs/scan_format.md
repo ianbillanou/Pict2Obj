@@ -18,6 +18,7 @@ sont celles de la première photo. **Utiliser plutôt celles de chaque photo**, 
 | `sheet.used` | les poses viennent de la feuille à marqueurs (voir `pose_source`) |
 | `sheet.frames_with_sheet`, `sheet.world_from_sheet` | nombre de photos où la feuille est vue, placement de la feuille dans le repère monde |
 | `full_resolution_stream` | `"LxH"` du flux pleine résolution, ou `null` |
+| `exposure_locked` | exposition et balance des blancs figées pendant toute la capture (option « Figer l'exposition et les couleurs ») |
 
 ## Par photo (`frames[]`)
 | Champ | Sens |
