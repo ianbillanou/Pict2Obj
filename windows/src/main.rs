@@ -49,5 +49,7 @@ fn main() -> anyhow::Result<()> {
         println!("{}\nRésultats : {}", out.report, out.folder.display());
         return Ok(());
     }
-    ui::run()
+    // A zip dropped on the .exe icon (or passed by "Ouvrir avec") is preselected.
+    let zip = args.get(1).map(PathBuf::from).filter(|p| p.is_file());
+    ui::run(zip)
 }

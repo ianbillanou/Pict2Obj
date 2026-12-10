@@ -110,12 +110,30 @@ fn output_folder(zip: &Path) -> PathBuf {
 }
 
 pub fn run(zip: &Path, settings: Settings, callback: &(dyn Fn(Progress) + Sync), cancel: &AtomicBool) -> Result<Outputs> {
+    remove_stale_work_dirs();
     let work = std::env::temp_dir().join(format!("pict2obj-pc-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).context("Dossier temporaire impossible à créer")?;
     let result = run_in(zip, settings, &work, &Reporter { callback, cancel });
     let _ = fs::remove_dir_all(&work);
     result
+}
+
+/// Work folders left by a run that was killed (window closed during a calculation), after a day.
+fn remove_stale_work_dirs() {
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() > 86_400);
+        if name.starts_with("pict2obj-pc-") && old {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<Outputs> {
@@ -160,7 +178,11 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
                 0.62,
                 iter as f32 / steps as f32,
                 "Splat 3D sur la carte graphique",
-                format!("Itération {iter} / {steps}, {splats} gaussiennes{eta}"),
+                if splats > 0 {
+                    format!("Itération {iter} / {steps}, {splats} gaussiennes{eta}")
+                } else {
+                    format!("Itération {iter} / {steps}{eta}")
+                },
             );
             !r.cancel.load(Ordering::Relaxed)
         },

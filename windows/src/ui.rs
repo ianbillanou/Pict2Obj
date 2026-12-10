@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-pub fn run() -> anyhow::Result<()> {
+pub fn run(zip: Option<PathBuf>) -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([900.0, 760.0])
@@ -19,7 +19,7 @@ pub fn run() -> anyhow::Result<()> {
     eframe::run_native("Pict2Obj PC", options, Box::new(|cc| {
         cc.egui_ctx.set_visuals(egui::Visuals::light());
         cc.egui_ctx.set_zoom_factor(1.2);
-        Ok(Box::new(App::default()))
+        Ok(Box::new(App { zip, ..App::default() }))
     }))
     .map_err(|e| anyhow::anyhow!("Impossible d'ouvrir la fenêtre (carte graphique ?) : {e}"))
 }
@@ -144,6 +144,7 @@ impl eframe::App for App {
         {
             self.zip = Some(p);
             self.state = State::Idle;
+            self.cancel.store(false, Ordering::Relaxed);
         }
         // Finished job.
         if self.running() {
@@ -181,6 +182,7 @@ impl eframe::App for App {
                     {
                         self.zip = Some(p);
                         self.state = State::Idle;
+                        self.cancel.store(false, Ordering::Relaxed);
                     }
                 });
             });
@@ -209,8 +211,8 @@ impl eframe::App for App {
                                 &[(1280, "1280 px"), (1600, "1600 px"), (1920, "1920 px"), (2560, "2560 px"), (4000, "pleine (4000 px)")]);
                             choice(ui, "Gaussiennes maximum", "Nombre maximum de points du splat (mémoire de la carte graphique).", &mut s.max_splats,
                                 &[(1_000_000, "1 million"), (2_000_000, "2 millions"), (4_000_000, "4 millions"), (8_000_000, "8 millions")]);
-                            choice(ui, "Finesse du maillage", "Grille de calcul de la forme (plus fin = petits détails et creux).", &mut s.grid,
-                                &[(256, "256 (≈ 0,6 mm)"), (384, "384"), (512, "512"), (640, "640 (≈ 0,25 mm)")]);
+                            choice(ui, "Finesse du maillage", "Grille de calcul de la forme : nombre de cases sur le plus grand côté de la boîte (640 sur une boîte de 15 cm = cases de 0,25 mm).", &mut s.grid,
+                                &[(256, "256 (rapide)"), (384, "384"), (512, "512"), (640, "640 (le plus fin)")]);
                             choice(ui, "Triangles de l'objet 3D", "Taille du fichier GLB.", &mut s.triangles,
                                 &[(150_000, "150 000"), (300_000, "300 000"), (600_000, "600 000"), (1_000_000, "1 million")]);
                             choice(ui, "Texture de l'objet 3D", "Taille de l'image de texture. 16K : certains téléphones l'afficheront réduite.", &mut s.texture,
