@@ -144,6 +144,7 @@ fn plan_text(p: &cache::Plan, settings: &Settings) -> String {
             if redone { redo.push(name) } else { kept.push(name) }
         }
     };
+    step(true, p.poses, "le recalage des poses");
     step(settings.needs_training(), p.splat, "le splat");
     step(true, p.shape, "la forme");
     step(true, p.triangles, if settings.make_glb { "les triangles et le recalage des photos" } else { "les triangles" });

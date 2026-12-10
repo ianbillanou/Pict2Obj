@@ -9,16 +9,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Bump when a step's method changes, so that old results are not reused.
-const METHOD: u32 = 1;
+const METHOD: u32 = 2;
 const STATE: &str = "etapes.json";
 
+pub const POSES: &str = "poses";
 pub const SPLAT: &str = "splat";
+/// Steps in order: a step redone makes the later ones stale.
+const ORDER: [&str; 4] = [POSES, SPLAT, SHAPE, TRIANGLES];
 pub const SHAPE: &str = "forme";
 pub const TRIANGLES: &str = "triangles";
 
 /// What each step depends on, as text keys (equal key = same result).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keys {
+    pub poses: String,
     pub splat: Option<String>,
     pub shape: String,
     pub triangles: String,
@@ -27,6 +31,7 @@ pub struct Keys {
 /// Steps the next run will redo with the given settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plan {
+    pub poses: bool,
     pub splat: bool,
     pub shape: bool,
     pub triangles: bool,
@@ -67,7 +72,9 @@ pub fn keys(settings: &Settings) -> Keys {
         _ => format!("m{METHOD} silhouettes grille{}", settings.grid),
     };
     let triangles = format!("{shape} | tri{}", settings.triangles);
-    Keys { splat, shape, triangles }
+    // The refined poses depend on the scan only; every later step uses them (the method number
+    // in every key changes with them).
+    Keys { poses: format!("m{METHOD} poses"), splat, shape, triangles }
 }
 
 pub struct Cache {
@@ -114,11 +121,10 @@ impl Cache {
             }
         }
         fs::rename(&tmp, &path)?;
-        let order = [SPLAT, SHAPE, TRIANGLES];
-        if let Some(pos) = order.iter().position(|s| *s == step)
+        if let Some(pos) = ORDER.iter().position(|s| *s == step)
             && let Some(steps) = self.state["steps"].as_object_mut()
         {
-            for later in &order[pos + 1..] {
+            for later in &ORDER[pos + 1..] {
                 steps.remove(*later);
             }
         }
@@ -128,10 +134,9 @@ impl Cache {
 
     /// Forgets a step and the ones after it.
     pub fn forget(&mut self, step: &str) -> Result<()> {
-        let order = [SPLAT, SHAPE, TRIANGLES];
-        let pos = order.iter().position(|s| *s == step).unwrap_or(0);
+        let pos = ORDER.iter().position(|s| *s == step).unwrap_or(0);
         if let Some(steps) = self.state["steps"].as_object_mut() {
-            for s in &order[pos..] {
+            for s in &ORDER[pos..] {
                 steps.remove(*s);
             }
         }
@@ -176,9 +181,10 @@ impl Cache {
     pub fn plan(&self, settings: &Settings, reset: bool) -> Plan {
         let k = keys(settings);
         let has = |step: &str, key: &str| !reset && self.get(step, key).is_some();
-        let splat = k.splat.as_ref().is_some_and(|key| !has(SPLAT, key));
+        let poses = !has(POSES, &k.poses);
+        let splat = k.splat.as_ref().is_some_and(|key| poses || !has(SPLAT, key));
         let shape_uses_splat = settings.needs_training() && !(settings.make_glb && settings.fast_shape);
-        let shape = splat && shape_uses_splat || !has(SHAPE, &k.shape);
+        let shape = poses || splat && shape_uses_splat || !has(SHAPE, &k.shape);
         let triangles = shape || !has(TRIANGLES, &k.triangles);
         let texture = settings.make_glb;
         let mut total = 0.0;
@@ -191,6 +197,7 @@ impl Cache {
                 }
             }
         };
+        add(poses, self.seconds(POSES));
         add(splat, self.splat_estimate(settings));
         // Last times, scaled to the new sizes: the shape grows with the grid cubed, the
         // texture with its area.
@@ -210,7 +217,7 @@ impl Cache {
             ),
         );
         let known = self.state["steps"].as_object().is_some_and(|m| !m.is_empty());
-        Plan { splat, shape, triangles, texture, seconds: (known_all && known).then_some(total), known }
+        Plan { poses, splat, shape, triangles, texture, seconds: (known_all && known).then_some(total), known }
     }
 
     /// Splat time from the last splat's pace (seconds per iteration, growing with the photo

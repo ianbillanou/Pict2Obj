@@ -113,7 +113,7 @@ pub fn align(
         .par_iter()
         .enumerate()
         .map(|(vi, f)| {
-            let r = prepare(f, &point, &normal, mesh, mask_of.get(f.file.as_str()).copied(), shift[vi], tolerance, scan_dir);
+            let r = prepare(f, &point, &normal, mesh, mask_of.get(f.file.as_str()).copied(), shift[vi], tolerance, scan_dir, REDUCED);
             let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             progress(0.5 * n as f32 / nv as f32, "Recalage des photos : lecture");
             r
@@ -215,6 +215,7 @@ fn prepare(
     start: [f32; 2],
     tolerance: f32,
     scan_dir: &Path,
+    reduced: f32,
 ) -> Option<(Reduced, Vec<Seen>)> {
     if f.w < 8 || f.h < 8 {
         return None;
@@ -238,7 +239,7 @@ fn prepare(
     if x1 - x0 < 16.0 || y1 - y0 < 16.0 {
         return None;
     }
-    let s = (REDUCED / (x1 - x0).max(y1 - y0)).min(1.0);
+    let s = (reduced / (x1 - x0).max(y1 - y0)).min(1.0);
     let w = ((x1 - x0) * s).floor() as usize;
     let h = ((y1 - y0) * s).floor() as usize;
     if w < 16 || h < 16 {
@@ -302,4 +303,59 @@ fn prepare(
         seen.push(Seen { point: k as u32, x, y, weight: f2 * f2 });
     }
     Some((Reduced { s, w, h, rgb }, seen))
+}
+
+/// Development measure (PICT2OBJ_METRIC): mean colour disagreement (0-255, L1 over RGB) between
+/// each photo and the others on the mesh surface, with these shifts. Lower is better aligned.
+pub fn disagreement(mesh: &Mesh, frames: &[&Frame], all_frames: &[Frame], masks: &[PhoneMask], scan_dir: &Path, shift: &[[f32; 2]]) -> f64 {
+    let mask_of: HashMap<&str, &PhoneMask> = masks
+        .iter()
+        .filter(|m| m.frame < all_frames.len())
+        .map(|m| (all_frames[m.frame].file.as_str(), m))
+        .collect();
+    let tris = mesh.index.len() / 3;
+    let stride = (tris / MAX_SAMPLES).max(1);
+    let (mut point, mut normal) = (Vec::new(), Vec::new());
+    for t in (0..tris).step_by(stride) {
+        let idx = &mesh.index[t * 3..t * 3 + 3];
+        let (a, b, c) = (mesh.position[idx[0] as usize], mesh.position[idx[1] as usize], mesh.position[idx[2] as usize]);
+        let Some(n) = (b - a).cross(c - a).try_normalize() else { continue };
+        point.push((a + b + c) / 3.0);
+        normal.push(n);
+    }
+    let prepared: Vec<Option<(Reduced, Vec<Seen>)>> = frames
+        .par_iter()
+        .enumerate()
+        .map(|(vi, f)| prepare(f, &point, &normal, mesh, mask_of.get(f.file.as_str()).copied(), shift[vi], 0.003, scan_dir, 1500.0))
+        .collect();
+    let np = point.len();
+    let mut sum = vec![0f64; np * 3];
+    let mut weight = vec![0f64; np];
+    for (img, seen) in prepared.iter().flatten() {
+        for s in seen {
+            if let Some(rgb) = img.sample(s.x, s.y) {
+                for c in 0..3 {
+                    sum[s.point as usize * 3 + c] += (s.weight * rgb[c]) as f64;
+                }
+                weight[s.point as usize] += s.weight as f64;
+            }
+        }
+    }
+    let (mut e, mut w) = (0f64, 0f64);
+    for (img, seen) in prepared.iter().flatten() {
+        for s in seen {
+            let k = s.point as usize;
+            let Some(rgb) = img.sample(s.x, s.y) else { continue };
+            let others = weight[k] - s.weight as f64;
+            if others <= 1e-6 {
+                continue;
+            }
+            for c in 0..3 {
+                let t = (sum[k * 3 + c] - (s.weight * rgb[c]) as f64) / others;
+                e += s.weight as f64 * (rgb[c] as f64 - t).abs();
+            }
+            w += s.weight as f64;
+        }
+    }
+    if w > 0.0 { e / w } else { f64::NAN }
 }
