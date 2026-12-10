@@ -96,3 +96,13 @@ jobs:
           name: Pict2Obj build ${{ github.run_number }}
           make_latest: true
           files: Pict2Obj.apk
+
+      - name: Publish pre-release (GLB-only branch)
+        if: github.ref == 'refs/heads/appli-glb' && github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: glb-build-${{ github.run_number }}
+          name: Pict2Obj GLB build ${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          files: Pict2Obj.apk
