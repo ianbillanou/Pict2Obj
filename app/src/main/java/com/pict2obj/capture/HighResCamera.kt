@@ -34,6 +34,8 @@ class HighResCamera(private val context: Context) {
     private var captureSession: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private val recent = ArrayDeque<Image>()
+    /** Timestamps of photos being taken: their full-resolution frames must not be dropped. */
+    private val pinned = HashSet<Long>()
     private var request: CaptureRequest.Builder? = null
     private var aeLockAvailable = false
     private var awbLockAvailable = false
@@ -68,7 +70,7 @@ class HighResCamera(private val context: Context) {
                 ?.filter { abs(it.width.toFloat() / it.height - aspect) < 0.02f && it.width > cpu.width }
                 ?.maxByOrNull { it.width.toLong() * it.height }
             if (best != null) {
-                reader = ImageReader.newInstance(best.width, best.height, ImageFormat.YUV_420_888, KEEP_IMAGES + 2).apply {
+                reader = ImageReader.newInstance(best.width, best.height, ImageFormat.YUV_420_888, KEEP_IMAGES + MAX_PINNED + 2).apply {
                     setOnImageAvailableListener({ r -> onImage(r) }, h)
                 }
                 size = best
@@ -190,7 +192,17 @@ class HighResCamera(private val context: Context) {
         } ?: return
         synchronized(recent) {
             recent.addLast(image)
-            while (recent.size > KEEP_IMAGES) recent.removeFirst().close()
+            // Drop the oldest frames, except those a photo in progress is waiting for.
+            val iterator = recent.iterator()
+            var excess = recent.size - KEEP_IMAGES
+            while (excess > 0 && iterator.hasNext()) {
+                val old = iterator.next()
+                if (pinned.none { abs(old.timestamp - it) <= MATCH_TOLERANCE_NS }) {
+                    iterator.remove()
+                    old.close()
+                }
+                excess--
+            }
         }
     }
 
@@ -198,8 +210,29 @@ class HighResCamera(private val context: Context) {
      * The full-resolution photo taken at [timestampNs], waiting briefly for it if needed.
      * Returns null when it does not arrive (then the caller falls back to ARCore's image).
      */
-    fun take(timestampNs: Long, timeoutMs: Long = 200): HighResShot? {
+    /**
+     * Call on the GL thread when a photo is triggered: keeps the full-resolution frame with this
+     * timestamp until [take] collects it, even if the saving thread is slow (heavy CPU load made
+     * close-ups fall back to 1080p).
+     */
+    fun pin(timestampNs: Long) {
+        if (size == null) return
+        synchronized(recent) {
+            if (pinned.size >= MAX_PINNED) pinned.minOrNull()?.let { pinned.remove(it) }
+            pinned += timestampNs
+        }
+    }
+
+    fun take(timestampNs: Long, timeoutMs: Long = 300): HighResShot? {
         if (size == null) return null
+        try {
+            return takePinned(timestampNs, timeoutMs)
+        } finally {
+            synchronized(recent) { pinned.remove(timestampNs) }
+        }
+    }
+
+    private fun takePinned(timestampNs: Long, timeoutMs: Long): HighResShot? {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
             val match = synchronized(recent) {
@@ -235,6 +268,7 @@ class HighResCamera(private val context: Context) {
         synchronized(recent) {
             recent.forEach { it.close() }
             recent.clear()
+            pinned.clear()
         }
         reader?.close()
         reader = null
@@ -248,5 +282,6 @@ class HighResCamera(private val context: Context) {
         const val KEEP_IMAGES = 4
         const val MATCH_TOLERANCE_NS = 20_000_000L
         const val RELOCK_DELAY_MS = 1000L
+        const val MAX_PINNED = 3
     }
 }
