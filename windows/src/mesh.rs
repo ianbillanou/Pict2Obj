@@ -101,23 +101,43 @@ impl Solid {
 
 const MARGIN: f32 = 0.15;
 
-/// Builds the mesh; `progress(fraction, label)` is called along the way.
+/// Builds the mesh; `progress(fraction, label)` is called along the way. With `gaussians`
+/// (a splat), the shape comes from the splat and keeps hollows; without, it is the volume
+/// inside the phone's cut-outs (silhouettes: fast, but hollows are filled).
 pub fn build(
     scan: &Scan,
-    gaussians: &[Gaussian],
+    gaussians: Option<&[Gaussian]>,
     options: &MeshOptions,
     progress: &(dyn Fn(f32, &str) + Sync),
 ) -> Result<(Mesh, Solid)> {
     let grid = Grid::new(scan.object_box, MARGIN, options.resolution);
-    progress(0.0, "Champ d'occupation");
-    let alpha = occupancy(&grid, gaussians);
-    progress(0.25, "Découpe de l'espace vide par les photos");
-    let mut solid = carve(&grid, &alpha, &scan.frames, &scan.plane, options.cut_above_plane, &|f| {
-        progress(0.25 + 0.35 * f, "Découpe de l'espace vide par les photos")
-    });
+    let (mut solid, alpha) = match gaussians {
+        Some(gaussians) => {
+            progress(0.0, "Champ d'occupation");
+            let alpha = occupancy(&grid, gaussians);
+            progress(0.25, "Découpe de l'espace vide par les photos");
+            let solid = carve(&grid, &alpha, &scan.frames, &scan.plane, options.cut_above_plane, &|f| {
+                progress(0.25 + 0.35 * f, "Découpe de l'espace vide par les photos")
+            });
+            (solid, Some(alpha))
+        }
+        None => {
+            if scan.masks.is_empty() {
+                bail!(
+                    "Ce zip ne contient pas les détourages du téléphone. Lancer le détourage sur le téléphone \
+                     avant de partager le zip, ou choisir la forme « Carte graphique »."
+                );
+            }
+            let free = outside_or_below(&grid, &scan.plane, options.cut_above_plane);
+            (free.into_par_iter().map(|f| !f).collect::<Vec<bool>>(), None)
+        }
+    };
     if !scan.masks.is_empty() {
         progress(0.6, "Découpe par les détourages du téléphone");
-        carve_with_masks(&grid, &mut solid, &scan.frames, &scan.masks);
+        // Silhouettes alone: empty as soon as 20 % of the photos see background there (the phone
+        // used 15 %). After a splat, which already shaped the object: a 2/3 majority.
+        let (min_seen, background_share) = if alpha.is_some() { (4, 2.0 / 3.0) } else { (3, 0.2) };
+        carve_with_masks(&grid, &mut solid, &scan.frames, &scan.masks, min_seen, background_share);
     }
     progress(0.65, "Nettoyage des morceaux isolés");
     let kept = keep_main_parts(&grid, &mut solid);
@@ -135,10 +155,12 @@ pub fn build(
     }
     progress(0.85, "Lissage");
     taubin_smooth(&mut mesh, 6);
-    compute_normals(&mut mesh);
-    snap_to_splat(&grid, &alpha, &scan.plane, options.cut_above_plane, &mut mesh);
-    drop(alpha);
-    taubin_smooth(&mut mesh, 2);
+    if let Some(alpha) = alpha {
+        compute_normals(&mut mesh);
+        snap_to_splat(&grid, &alpha, &scan.plane, options.cut_above_plane, &mut mesh);
+        drop(alpha);
+        taubin_smooth(&mut mesh, 2);
+    }
     progress(0.9, "Simplification");
     simplify(&mut mesh, options.target_triangles);
     compute_normals(&mut mesh);
@@ -224,12 +246,9 @@ fn occupancy(grid: &Grid, gaussians: &[Gaussian]) -> Vec<f32> {
     density
 }
 
-/// Space carving: a voxel is empty when some photo sees past it (the first surface along its
-/// line of sight is farther away). Returns the solid voxels.
-fn carve(grid: &Grid, alpha: &[f32], frames: &[Frame], plane: &Plane, cut: f32, progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
-    let vs = grid.vs;
-    // Start: empty below the cut plane and outside the crop shape.
-    let mut free: Vec<bool> = (0..grid.len())
+/// Voxels that are empty from the start: below the cut plane or outside the crop shape.
+fn outside_or_below(grid: &Grid, plane: &Plane, cut: f32) -> Vec<bool> {
+    (0..grid.len())
         .into_par_iter()
         .map(|n| {
             let i = n % grid.nx;
@@ -238,7 +257,14 @@ fn carve(grid: &Grid, alpha: &[f32], frames: &[Frame], plane: &Plane, cut: f32, 
             let p = grid.world(i as f32, j as f32, k as f32);
             plane.height(p) < cut || !grid.object_box.contains(p, MARGIN)
         })
-        .collect();
+        .collect()
+}
+
+/// Space carving: a voxel is empty when some photo sees past it (the first surface along its
+/// line of sight is farther away). Returns the solid voxels.
+fn carve(grid: &Grid, alpha: &[f32], frames: &[Frame], plane: &Plane, cut: f32, progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
+    let vs = grid.vs;
+    let mut free = outside_or_below(grid, plane, cut);
     // Occupied voxels with at least one empty neighbour: the ones a photo can see first.
     let is_occ = |n: usize| alpha[n] > 0.5;
     let occupied: Vec<Vec3> = (0..grid.len())
@@ -325,11 +351,18 @@ fn carve(grid: &Grid, alpha: &[f32], frames: &[Frame], plane: &Plane, cut: f32, 
     free
 }
 
-/// When the zip holds the phone's cut-outs: a voxel that most of the photos seeing it place
-/// in the background (outside the cut-out) is empty. This removes the specks that a short
-/// training leaves around the object. A majority is needed, so a cut-out that misses part of
-/// the object in a few photos does not cut it.
-fn carve_with_masks(grid: &Grid, solid: &mut [bool], frames: &[Frame], masks: &[PhoneMask]) {
+/// Carving with the phone's cut-outs: a voxel is empty when at least `background_share` of
+/// the photos that see it (`min_seen` or more) place it outside the cut-out. Alone, this is the
+/// phone's silhouette shape; after a splat, a 2/3 majority only removes the specks a short
+/// training leaves around the object, without cutting the object where a few cut-outs miss it.
+fn carve_with_masks(
+    grid: &Grid,
+    solid: &mut [bool],
+    frames: &[Frame],
+    masks: &[PhoneMask],
+    min_seen: u32,
+    background_share: f32,
+) {
     let plane_size = grid.nx * grid.ny;
     solid.par_chunks_mut(plane_size).enumerate().for_each(|(k, slice)| {
         for j in 0..grid.ny {
@@ -341,13 +374,18 @@ fn carve_with_masks(grid: &Grid, solid: &mut [bool], frames: &[Frame], masks: &[
                 let p = grid.world(i as f32, j as f32, k as f32);
                 let (mut seen, mut background) = (0u32, 0u32);
                 for m in masks {
-                    let Some((u, v, _)) = frames[m.frame].project(p, 1.0) else { continue };
+                    let f = &frames[m.frame];
+                    let Some((u, v, _)) = f.project(p, 1.0) else { continue };
+                    // Outside the photo, the cut-out view is blank: that says nothing.
+                    if !(u >= 0.0 && v >= 0.0 && u < f.w as f32 && v < f.h as f32) {
+                        continue;
+                    }
                     if let Some(a) = m.at(u, v) {
                         seen += 1;
                         background += u32::from(a < 64);
                     }
                 }
-                if seen >= 4 && background * 3 >= seen * 2 {
+                if seen >= min_seen && background as f32 >= background_share * seen as f32 {
                     *cell = false;
                 }
             }

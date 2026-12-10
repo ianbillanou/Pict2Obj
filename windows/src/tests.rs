@@ -94,7 +94,7 @@ fn ball_becomes_a_closed_mesh_without_table_or_specks() {
     let scan = ball_scan(b);
     let (gaussians, center) = ball_scene(&b, r);
     let options = MeshOptions { resolution: 128, target_triangles: 20_000, cut_above_plane: 0.002 };
-    let (m, solid) = mesh::build(&scan, &gaussians, &options, &|_, _| {}).expect("mesh");
+    let (m, solid) = mesh::build(&scan, Some(&gaussians), &options, &|_, _| {}).expect("mesh");
     assert!(m.index.len() / 3 <= 20_000 + 100, "{} triangles", m.index.len() / 3);
     // Every vertex near the sphere (or on the flat cut at the bottom), none on the table.
     let mut worst = 0f32;

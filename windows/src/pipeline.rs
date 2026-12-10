@@ -29,6 +29,30 @@ pub struct Settings {
     pub texture: usize,
     /// Gaussians kept in the splat sent back to the phone.
     pub phone_splats: usize,
+    /// What to produce: the textured 3D object and/or the splat.
+    pub make_glb: bool,
+    pub make_splat: bool,
+    /// Shape of the 3D object from the phone's cut-outs (fast, hollows filled) instead of from
+    /// a splat computed on the graphics card (slower, keeps hollows).
+    pub fast_shape: bool,
+}
+
+impl Settings {
+    /// Training actually run. For the 3D object alone the splat only has to give the shape (the
+    /// texture comes from the photos), so a shorter training at a smaller size is enough.
+    /// Whether the graphics card has to compute a splat at all.
+    pub fn needs_training(&self) -> bool {
+        self.make_splat || (self.make_glb && !self.fast_shape)
+    }
+
+    pub fn training(&self) -> (u32, u32) {
+        let steps = self.steps.max(100);
+        if self.make_splat {
+            (steps, self.max_resolution)
+        } else {
+            ((steps / 2).clamp(3000.min(steps), 10_000), self.max_resolution.min(1600))
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -58,7 +82,18 @@ impl Preset {
             Preset::Fin => (30_000, 2560, 4_000_000, 512, 600_000, 8192),
             Preset::Maximum => (50_000, 4000, 8_000_000, 640, 1_000_000, 16384),
         };
-        Settings { steps, max_resolution, max_splats, grid, triangles, texture, phone_splats: 500_000 }
+        Settings {
+            steps,
+            max_resolution,
+            max_splats,
+            grid,
+            triangles,
+            texture,
+            phone_splats: 500_000,
+            make_glb: true,
+            make_splat: false,
+            fast_shape: true,
+        }
     }
 }
 
@@ -71,8 +106,8 @@ pub struct Progress {
 
 pub struct Outputs {
     pub folder: PathBuf,
-    pub glb: PathBuf,
-    pub splat: PathBuf,
+    pub glb: Option<PathBuf>,
+    pub splat: Option<PathBuf>,
     pub zip: PathBuf,
     pub report: String,
 }
@@ -138,6 +173,9 @@ fn remove_stale_work_dirs() {
 
 fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<Outputs> {
     let started = Instant::now();
+    if !settings.make_glb && !settings.make_splat {
+        bail!("Rien à faire : cocher l'objet 3D, le splat, ou les deux");
+    }
     let mut report = vec![format!("Pict2Obj PC {VERSION} — {}", zip.display()), format!("Réglages : {settings:?}")];
 
     // 1. Unpack and read the scan.
@@ -157,21 +195,193 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
         format!("Détourages du téléphone : {} utilisés pour nettoyer l'objet", scan.masks.len())
     });
 
-    // 2. Splat of the whole scene on the GPU.
-    train::write_dataset(&scan)?;
+    if settings.make_glb && settings.fast_shape && scan.masks.is_empty() {
+        bail!(
+            "Ce zip ne contient pas les détourages du téléphone, nécessaires à la forme « Silhouettes ». \
+             Lancer le détourage sur le téléphone avant de partager le zip, ou choisir la forme « Carte graphique »."
+        );
+    }
+
+    // 2. Splat of the whole scene on the GPU (not needed for a silhouette-shaped GLB alone).
+    let scene = if settings.needs_training() { Some(train_splat(&scan, settings, work, r, &mut report)?) } else { None };
+    r.check()?;
+
+    // 3. Solid object and mesh.
+    let t1 = Instant::now();
+    let (mut ply, gaussians) = match &scene {
+        Some(path) => {
+            let ply = SplatPly::read(path)?;
+            let g = ply.gaussians()?;
+            (Some(ply), g)
+        }
+        None => (None, Vec::new()),
+    };
+    let cut = support_cut(&scan, &gaussians);
+    report.push(format!("Coupe du support à {:.1} mm au-dessus de la feuille", cut * 1000.0));
+    let silhouettes = settings.make_glb && settings.fast_shape;
+    report.push(if silhouettes {
+        "Forme de l'objet 3D : silhouettes du téléphone (rapide)".to_owned()
+    } else {
+        "Forme de l'objet 3D : splat (précise)".to_owned()
+    });
+    let (mut obj, solid) = mesh::build(
+        &scan,
+        if silhouettes { None } else { Some(&gaussians) },
+        &mesh::MeshOptions { resolution: settings.grid, target_triangles: settings.triangles, cut_above_plane: cut },
+        &|f, label| r.at(0.65, 0.12, f, "Objet 3D : forme", label.to_owned()),
+    )?;
+    report.push(format!(
+        "Maillage : grille {} ({:.2} mm), {} triangles en {}",
+        settings.grid,
+        solid.grid.vs * 1000.0,
+        obj.index.len() / 3,
+        duration(t1.elapsed().as_secs_f32())
+    ));
+    if obj.index.len() / 3 < 2000 {
+        bail!(
+            "Objet presque vide ({} triangles). Vérifier que la boîte de capture entoure bien l'objet{}.",
+            obj.index.len() / 3,
+            if silhouettes { " et que le détourage du téléphone est correct" } else { ", ou choisir une qualité plus élevée" }
+        );
+    }
+    r.check()?;
+
+    // 4. Cleaned splat: the object only (no table, sheet or floating specks).
+    if let Some(ply) = ply.as_mut() {
+        let diag = scan.object_box.diagonal();
+        let total = ply.len();
+        let keep: Vec<bool> = gaussians
+            .iter()
+            .map(|g| scan.plane.height(g.mean) >= cut && g.scale.max_element() < 0.1 * diag && solid.is_near(g.mean))
+            .collect();
+        ply.retain(|i| keep[i]);
+        report.push(format!("Splat nettoyé : {} gaussiennes gardées sur {}", ply.len(), total));
+        if settings.make_splat && ply.len() < 1000 {
+            bail!(
+                "Splat presque vide ({} gaussiennes) : il n'a pas assez appris. Essayer une qualité plus élevée, \
+                 et vérifier que la boîte de capture entoure bien l'objet.",
+                ply.len()
+            );
+        }
+    }
+    drop(gaussians);
+    let (steps, max_resolution) = if settings.needs_training() { settings.training() } else { (0, 0) };
+
+    let origin = scan.object_box.base - scan.plane.normal * scan.plane.height(scan.object_box.base);
+    let folder = output_folder(zip);
+    fs::create_dir_all(&folder).with_context(|| format!("Impossible de créer {}", folder.display()))?;
+    let mut zip_files: Vec<(&str, Vec<u8>)> = Vec::new();
+
+    // 5. Texture and GLB.
+    let mut glb_path = None;
+    let mut texture_size = 0;
+    if settings.make_glb {
+        let t2 = Instant::now();
+        mesh::compute_normals(&mut obj);
+        let tex_frames = scan.texture_frames();
+        let textured = texture::build(&obj, &tex_frames, &scan.dir, settings.texture, &|f, label| {
+            r.at(0.77, 0.18, f, "Objet 3D : texture", label.to_owned())
+        })?;
+        r.check()?;
+        r.at(0.95, 0.05, 0.0, "Enregistrement", "Compression de la texture…".into());
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92).encode(
+            &textured.atlas,
+            textured.atlas_size as u32,
+            textured.atlas_size as u32,
+            image::ExtendedColorType::Rgb8,
+        )?;
+        texture_size = textured.atlas_size;
+        report.push(format!(
+            "Texture : {} px depuis {} photos en {}",
+            textured.atlas_size,
+            tex_frames.len(),
+            duration(t2.elapsed().as_secs_f32())
+        ));
+        let path = folder.join("objet.glb");
+        glb::write(&textured, origin, &jpeg, &path)?;
+        zip_files.push(("mesh/objet.glb", fs::read(&path)?));
+        glb_path = Some(path);
+    }
+
+    // 6. Splat: object standing at the origin for the PC, world coordinates for the phone
+    // (like the phone's own model.ply), at most N gaussians.
+    let mut splat_path = None;
+    if settings.make_splat
+        && let Some(ply) = ply.as_mut()
+    {
+        r.at(0.95, 0.05, 0.2, "Enregistrement", "Splat…".into());
+        let phone_ply = limit_splats(ply, settings.phone_splats)?;
+        let phone_path = work.join("model.ply");
+        phone_ply.write(&phone_path)?;
+        drop(phone_ply);
+        zip_files.push(("model/model.ply", fs::read(&phone_path)?));
+        zip_files.push(("model/info.json", serde_json::to_vec_pretty(&viewpoint(&scan, &obj))?));
+        ply.translate(-origin)?;
+        let path = folder.join("splat_objet.ply");
+        ply.write(&path)?;
+        splat_path = Some(path);
+    }
+
+    let settings_json = json!({
+        "format": 1,
+        "app": format!("Pict2Obj PC {VERSION}"),
+        "created": iso_now(),
+        "settings": {
+            "steps": steps, "max_resolution": max_resolution, "max_splats": settings.max_splats,
+            "grid": settings.grid, "triangles": settings.triangles, "texture": settings.texture,
+            "phone_splats": settings.phone_splats, "glb": settings.make_glb, "splat": settings.make_splat,
+            "shape": if silhouettes { "silhouettes" } else { "splat" }
+        },
+        "splats": ply.as_ref().filter(|_| settings.make_splat).map_or(0, SplatPly::len),
+        "triangles": if settings.make_glb { obj.index.len() / 3 } else { 0 },
+        "texture_size": texture_size,
+        "seconds": started.elapsed().as_secs(),
+    });
+    report.push(format!("Durée totale : {}", duration(started.elapsed().as_secs_f32())));
+    let report_text = report.join("\n");
+    fs::write(folder.join("rapport.txt"), &report_text)?;
+
+    r.at(0.95, 0.05, 0.5, "Enregistrement", "Zip pour le téléphone…".into());
+    let zip_out = folder.join(format!(
+        "{}_PC.zip",
+        zip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "scan".into())
+    ));
+    zip_files.push(("pc/reconstruction.json", serde_json::to_vec_pretty(&settings_json)?));
+    zip_files.push(("pc/rapport.txt", report_text.clone().into_bytes()));
+    write_completed_zip(zip, &zip_out, &prefix, &zip_files)?;
+    r.at(1.0, 0.0, 1.0, "Terminé", String::new());
+    Ok(Outputs { folder, glb: glb_path, splat: splat_path, zip: zip_out, report: report_text })
+}
+
+/// Trains the splat of the whole scene; returns the exported .ply.
+fn train_splat(scan: &Scan, settings: Settings, work: &Path, r: &Reporter, report: &mut Vec<String>) -> Result<PathBuf> {
+    train::write_dataset(scan)?;
     let t0 = Instant::now();
-    let steps = settings.steps.max(100);
+    let (steps, max_resolution) = settings.training();
+    // Time left from the pace after the start (photo loading and GPU warm-up are slow).
+    let pace_start: std::sync::Mutex<Option<(u32, Instant)>> = std::sync::Mutex::new(None);
     let train_dir = work.join("train");
     fs::create_dir_all(&train_dir)?;
     r.at(0.03, 0.62, 0.0, "Préparation de la carte graphique", "Chargement des photos…".into());
     let scene_ply = train::train(
-        &scan,
-        &train::TrainOptions { steps, max_resolution: settings.max_resolution, max_splats: settings.max_splats },
+        scan,
+        &train::TrainOptions { steps, max_resolution, max_splats: settings.max_splats },
         &train_dir,
         "scene.ply",
         |iter, splats| {
-            let elapsed = t0.elapsed().as_secs_f32();
-            let left = if iter > 50 { elapsed / iter as f32 * steps.saturating_sub(iter) as f32 } else { f32::NAN };
+            let warm_up = (steps / 50).max(50);
+            let mut start = pace_start.lock().unwrap_or_else(|e| e.into_inner());
+            if start.is_none() && iter >= warm_up {
+                *start = Some((iter, Instant::now()));
+            }
+            let left = match *start {
+                Some((i0, t)) if iter >= i0 + 50 => {
+                    t.elapsed().as_secs_f32() / (iter - i0) as f32 * steps.saturating_sub(iter) as f32
+                }
+                _ => f32::NAN,
+            };
+            drop(start);
             let eta = if left.is_finite() { format!(", reste ≈ {}", duration(left)) } else { String::new() };
             r.at(
                 0.03,
@@ -188,128 +398,14 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
         },
         |line| r.at(0.03, 0.62, 0.0, "Splat 3D sur la carte graphique", line),
     )?;
-    report.push(format!("Splat : {} itérations en {}", steps, duration(t0.elapsed().as_secs_f32())));
-    r.check()?;
-
-    // 3. Solid object and mesh.
-    let t1 = Instant::now();
-    let mut ply = SplatPly::read(&scene_ply)?;
-    let gaussians = ply.gaussians()?;
-    let cut = support_cut(&scan, &gaussians);
-    report.push(format!("Coupe du support à {:.1} mm au-dessus de la feuille", cut * 1000.0));
-    let (mut obj, solid) = mesh::build(
-        &scan,
-        &gaussians,
-        &mesh::MeshOptions { resolution: settings.grid, target_triangles: settings.triangles, cut_above_plane: cut },
-        &|f, label| r.at(0.65, 0.12, f, "Objet 3D : maillage", label.to_owned()),
-    )?;
     report.push(format!(
-        "Maillage : grille {} ({:.2} mm), {} triangles en {}",
-        settings.grid,
-        solid.grid.vs * 1000.0,
-        obj.index.len() / 3,
-        duration(t1.elapsed().as_secs_f32())
+        "Splat : {} itérations à {} px en {}{}",
+        steps,
+        max_resolution,
+        duration(t0.elapsed().as_secs_f32()),
+        if settings.make_splat { "" } else { " (calcul court : forme de l'objet seulement)" }
     ));
-    r.check()?;
-
-    // 4. Cleaned splat: the object only (no table, sheet or floating specks).
-    let diag = scan.object_box.diagonal();
-    let total = ply.len();
-    let keep: Vec<bool> = gaussians
-        .iter()
-        .map(|g| scan.plane.height(g.mean) >= cut && g.scale.max_element() < 0.1 * diag && solid.is_near(g.mean))
-        .collect();
-    ply.retain(|i| keep[i]);
-    drop(gaussians);
-    report.push(format!("Splat nettoyé : {} gaussiennes gardées sur {}", ply.len(), total));
-    if ply.len() < 1000 || obj.index.len() / 3 < 2000 {
-        bail!(
-            "Objet presque vide ({} gaussiennes, {} triangles) : le splat n'a pas assez appris. \
-             Essayer une qualité plus élevée, et vérifier que la boîte de capture entoure bien l'objet.",
-            ply.len(),
-            obj.index.len() / 3
-        );
-    }
-
-    // 5. Texture.
-    let t2 = Instant::now();
-    mesh::compute_normals(&mut obj);
-    let tex_frames = scan.texture_frames();
-    let textured = texture::build(&obj, &tex_frames, &scan.dir, settings.texture, &|f, label| {
-        r.at(0.77, 0.18, f, "Objet 3D : texture", label.to_owned())
-    })?;
-    r.check()?;
-    r.at(0.95, 0.05, 0.0, "Enregistrement", "Compression de la texture…".into());
-    let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92).encode(
-        &textured.atlas,
-        textured.atlas_size as u32,
-        textured.atlas_size as u32,
-        image::ExtendedColorType::Rgb8,
-    )?;
-    report.push(format!(
-        "Texture : {} px depuis {} photos en {}",
-        textured.atlas_size,
-        tex_frames.len(),
-        duration(t2.elapsed().as_secs_f32())
-    ));
-
-    // 6. Files: GLB and splat (object standing at the origin), plus the completed zip.
-    let origin = scan.object_box.base - scan.plane.normal * scan.plane.height(scan.object_box.base);
-    let folder = output_folder(zip);
-    fs::create_dir_all(&folder).with_context(|| format!("Impossible de créer {}", folder.display()))?;
-    let glb_path = folder.join("objet.glb");
-    glb::write(&textured, origin, &jpeg, &glb_path)?;
-    let glb_bytes = fs::read(&glb_path)?;
-
-    // Phone copy: world coordinates (like the phone's own model.ply), at most N gaussians.
-    let phone_ply = limit_splats(&ply, settings.phone_splats)?;
-    let phone_path = work.join("model.ply");
-    phone_ply.write(&phone_path)?;
-    drop(phone_ply);
-
-    ply.translate(-origin)?;
-    let splat_path = folder.join("splat_objet.ply");
-    ply.write(&splat_path)?;
-
-    let info = viewpoint(&scan, &obj);
-    let settings_json = json!({
-        "format": 1,
-        "app": format!("Pict2Obj PC {VERSION}"),
-        "created": iso_now(),
-        "settings": {
-            "steps": steps, "max_resolution": settings.max_resolution, "max_splats": settings.max_splats,
-            "grid": settings.grid, "triangles": settings.triangles, "texture": settings.texture,
-            "phone_splats": settings.phone_splats
-        },
-        "splats": ply.len(),
-        "triangles": obj.index.len() / 3,
-        "texture_size": textured.atlas_size,
-        "seconds": started.elapsed().as_secs(),
-    });
-    report.push(format!("Durée totale : {}", duration(started.elapsed().as_secs_f32())));
-    let report_text = report.join("\n");
-    fs::write(folder.join("rapport.txt"), &report_text)?;
-
-    r.at(0.95, 0.05, 0.5, "Enregistrement", "Zip pour le téléphone…".into());
-    let zip_out = folder.join(format!(
-        "{}_PC.zip",
-        zip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "scan".into())
-    ));
-    write_completed_zip(
-        zip,
-        &zip_out,
-        &prefix,
-        &[
-            ("mesh/objet.glb", glb_bytes),
-            ("model/model.ply", fs::read(&phone_path)?),
-            ("model/info.json", serde_json::to_vec_pretty(&info)?),
-            ("pc/reconstruction.json", serde_json::to_vec_pretty(&settings_json)?),
-            ("pc/rapport.txt", report_text.clone().into_bytes()),
-        ],
-    )?;
-    r.at(1.0, 0.0, 1.0, "Terminé", String::new());
-    Ok(Outputs { folder, glb: glb_path, splat: splat_path, zip: zip_out, report: report_text })
+    Ok(scene_ply)
 }
 
 /// Height above the support plane under which everything is removed. The splat's support layer
@@ -402,7 +498,16 @@ fn write_completed_zip(original: &Path, out: &Path, prefix: &str, files: &[(&str
     let mut src = zip::ZipArchive::new(fs::File::open(original)?)?;
     let tmp = out.with_extension("zip.part");
     let mut dst = zip::ZipWriter::new(fs::File::create(&tmp)?);
-    let replaced = ["mesh/", "model/", "pc/"].map(|d| format!("{prefix}{d}"));
+    // Only the folders produced here replace the phone's (a GLB-only run keeps its splat).
+    let mut replaced: Vec<String> = Vec::new();
+    for (path, _) in files {
+        if let Some((dir, _)) = path.split_once('/') {
+            let d = format!("{prefix}{dir}/");
+            if !replaced.contains(&d) {
+                replaced.push(d);
+            }
+        }
+    }
     for i in 0..src.len() {
         let entry = src.by_index_raw(i)?;
         let name = entry.name().map(|n| n.into_owned()).unwrap_or_default();
