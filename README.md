@@ -25,5 +25,7 @@ Dans `Android/data/com.pict2obj/files/scans/scan_AAAAMMJJ_HHMMSS/` (ou via le bo
 
 ## Développement
 Kotlin, Jetpack Compose, ARCore. Compilation : `./gradlew assembleRelease` (GitHub Actions le fait
-à chaque push). La clé de signature `app/signing.keystore` est volontairement dans le dépôt pour
-que chaque nouvel APK puisse s'installer par-dessus l'ancien.
+à chaque push). La clé de signature n'est pas dans le dépôt (public) : GitHub Actions la lit dans les
+secrets `SIGNING_KEYSTORE_B64` (fichier PKCS12 en base64, alias `pict2obj`) et `SIGNING_PASSWORD`, pour
+que chaque nouvel APK puisse s'installer par-dessus l'ancien. Sans ces secrets, une compilation locale
+utilise la clé de débogage.

@@ -59,7 +59,25 @@ jobs:
         if: steps.brush-lib.outputs.cache-hit != 'true'
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" tools/build_brush.sh
 
+      # The signing key lives in the repository secrets (the repository is public). A published
+      # build without it would not install over the app, so main refuses to build without it.
+      - name: Signing key
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$SIGNING_KEYSTORE_B64" ]; then
+            echo "$SIGNING_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/pict2obj.keystore"
+            echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/pict2obj.keystore" >> "$GITHUB_ENV"
+          elif [ "${{ github.ref }}" = "refs/heads/main" ] && [ "${{ github.event_name }}" = "push" ]; then
+            echo "::error::Secret SIGNING_KEYSTORE_B64 manquant : ajoute-le dans Settings > Secrets and variables > Actions"
+            exit 1
+          else
+            echo "::warning::Pas de clé de signature : APK de test signé avec la clé de débogage"
+          fi
+
       - name: Build
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Rename APK
