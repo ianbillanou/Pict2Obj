@@ -27,12 +27,6 @@
             </intent-filter>
         </activity>
 
-        <!-- GPU splat training, isolated so a driver crash cannot close the app. -->
-        <service
-            android:name=".recon.BrushService"
-            android:exported="false"
-            android:process=":gpu" />
-
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

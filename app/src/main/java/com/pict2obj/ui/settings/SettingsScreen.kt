@@ -37,14 +37,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.pict2obj.R
 import com.pict2obj.capture.CaptureSettings
-import com.pict2obj.recon.BrushTrainer
 import com.pict2obj.settings.MeshGrid
-import com.pict2obj.settings.MeshShape
 import com.pict2obj.settings.ReconSettings
 import com.pict2obj.settings.TextureQuality
 import com.pict2obj.settings.TexturePainting
 
-/** App settings: capture resolution, 3D object (texture, alignment, painting, shape, grid), splat on the GPU. Saved as soon as changed. */
+/** App settings: capture resolution, 3D object (texture, alignment, painting, grid). Saved as soon as changed. */
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -52,12 +50,9 @@ fun SettingsScreen(onBack: () -> Unit) {
     var highRes by remember { mutableStateOf(CaptureSettings.highResolution(context)) }
     var lockExposure by remember { mutableStateOf(CaptureSettings.lockExposure(context)) }
     var texture by remember { mutableStateOf(ReconSettings.textureQuality(context)) }
-    var gpu by remember { mutableStateOf(ReconSettings.gpuSplat(context)) }
     var align by remember { mutableStateOf(ReconSettings.alignPhotos(context)) }
     var painting by remember { mutableStateOf(ReconSettings.painting(context)) }
-    var shape by remember { mutableStateOf(ReconSettings.shape(context)) }
     var grid by remember { mutableStateOf(ReconSettings.grid(context)) }
-    val gpuAvailable = remember { BrushTrainer.available }
 
     SettingsContent(
         highRes = highRes,
@@ -75,23 +70,14 @@ fun SettingsScreen(onBack: () -> Unit) {
             texture = it
             ReconSettings.setTextureQuality(context, it)
         },
-        object3d = Object3dSettings(align, painting, shape, grid),
+        object3d = Object3dSettings(align, painting, grid),
         onObject3d = {
             align = it.align
             painting = it.painting
-            shape = it.shape
             grid = it.grid
             ReconSettings.setAlignPhotos(context, it.align)
             ReconSettings.setPainting(context, it.painting)
-            ReconSettings.setShape(context, it.shape)
             ReconSettings.setGrid(context, it.grid)
-        },
-        gpuAvailable = gpuAvailable,
-        gpu = gpu,
-        onGpu = {
-            gpu = it
-            ReconSettings.setGpuSplat(context, it)
-            if (it) BrushTrainer.allowAgain(context)
         },
         onBack = onBack,
     )
@@ -107,9 +93,6 @@ private fun SettingsContent(
     onTexture: (TextureQuality) -> Unit,
     object3d: Object3dSettings,
     onObject3d: (Object3dSettings) -> Unit,
-    gpuAvailable: Boolean,
-    gpu: Boolean,
-    onGpu: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     Surface(modifier = Modifier.fillMaxSize()) {
@@ -168,17 +151,6 @@ private fun SettingsContent(
                 onSelect = { onObject3d(object3d.copy(painting = TexturePainting.entries[it])) },
             )
             Choices(
-                title = stringResource(R.string.settings_shape),
-                options = MeshShape.entries.map { value ->
-                    when (value) {
-                        MeshShape.Hull -> Choice(R.string.settings_shape_hull, R.string.settings_shape_hull_hint)
-                        MeshShape.Splat -> Choice(R.string.settings_shape_splat, R.string.settings_shape_splat_hint)
-                    }
-                },
-                selected = object3d.shape.ordinal,
-                onSelect = { onObject3d(object3d.copy(shape = MeshShape.entries[it])) },
-            )
-            Choices(
                 title = stringResource(R.string.settings_grid),
                 options = MeshGrid.entries.map { value ->
                     when (value) {
@@ -192,18 +164,6 @@ private fun SettingsContent(
             )
             Hint(stringResource(R.string.settings_texture_note))
 
-            HorizontalDivider()
-            SectionTitle(stringResource(R.string.settings_splat))
-            if (gpuAvailable) {
-                SwitchRow(
-                    title = stringResource(R.string.settings_gpu),
-                    hint = stringResource(R.string.settings_gpu_hint),
-                    checked = gpu,
-                    onChange = onGpu,
-                )
-            } else {
-                Hint(stringResource(R.string.settings_gpu_missing))
-            }
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -213,7 +173,6 @@ private fun SettingsContent(
 private data class Object3dSettings(
     val align: Boolean,
     val painting: TexturePainting,
-    val shape: MeshShape,
     val grid: MeshGrid,
 )
 

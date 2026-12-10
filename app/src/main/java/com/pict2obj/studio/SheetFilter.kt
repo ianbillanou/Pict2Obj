@@ -18,24 +18,40 @@ import kotlin.math.abs
  * inside the object's outline stay.
  */
 object SheetFilter {
-    // Sheet layout (tools/make_marker_sheet.py), metres, sheet frame: x across, z along the page.
+    // Page and margins, metres, sheet frame: x across, z down the page, origin at the centre.
     private const val HALF_WIDTH = 0.105f
     private const val HALF_LENGTH = 0.1485f
-    private const val GREY_HALF_WIDTH = 0.060f
-    private const val GREY_HALF_LENGTH = 0.103f
-    private const val MARKER_HALF = 0.018f // 32 mm marker + margin
-    private val MARKERS = listOf(
+    private const val OUTER_MARGIN = 0.008f // pose error at the page edge
+    private const val EDGE_BAND = 0.004f
+
+    // Layout 1 (tools/make_marker_sheet.py): ten 32 mm markers on white, grey centre.
+    private const val V1_GREY_HALF_WIDTH = 0.060f
+    private const val V1_GREY_HALF_LENGTH = 0.103f
+    private const val V1_MARKER_HALF = 0.018f // 32 mm marker + margin
+    private val V1_MARKERS = listOf(
         -0.081f to -0.1245f, -0.081f to -0.0415f, -0.081f to 0.0415f, -0.081f to 0.1245f,
         0.081f to -0.1245f, 0.081f to -0.0415f, 0.081f to 0.0415f, 0.081f to 0.1245f,
         0f to -0.1245f, 0f to 0.1245f,
     )
-    private const val OUTER_MARGIN = 0.008f // pose error at the page edge
-    private const val EDGE_BAND = 0.004f
 
+    // Layout 2 (tools/make_charuco_sheet.py): ChArUco board of 7 × 10 squares of 26 mm, top-left
+    // square black, markers in the white squares; plain grey centre with white text bands.
+    private const val V2_SQUARE = 0.026f
+    private const val V2_COLUMNS = 7
+    private const val V2_ROWS = 10
+    private const val V2_LEFT = -0.091f
+    private const val V2_TOP = -0.130f
+    private const val V2_GREY_HALF_WIDTH = 0.065f
+    private const val V2_GREY_HALF_LENGTH = 0.078f
+    private const val V2_TEXT_FROM = 0.058f // white text and scale bar near the grey's top and bottom
+    private const val V2_SQUARE_EDGE = 0.0015f // pose error across a square border
+
+    // What the sheet may look like at a point: any combination of these.
     private const val OFF = 0
     private const val WHITE = 1
     private const val GREY = 2
-    private const val ANY = 3 // markers and page edge: black or white
+    private const val BLACK = 4
+    private const val ANY = WHITE or BLACK // markers and page edge: black ink or paper
 
     class Sphere(val center: FloatArray, val radius: Float)
 
@@ -47,6 +63,7 @@ object SheetFilter {
         matrix: Matrix,
         frame: ScanFrame,
         worldFromSheet: FloatArray,
+        layout: Int,
         near: Sphere?,
     ) {
         val inverse = Matrix().also { if (!matrix.invert(it)) return }
@@ -81,21 +98,29 @@ object SheetFilter {
             val rx = o[0] + t * dx - p0[0]
             val ry = o[1] + t * dy - p0[1]
             val rz = o[2] + t * dz - p0[2]
-            cls[i] = classify(rx * e1[0] + ry * e1[1] + rz * e1[2], rx * e3[0] + ry * e3[1] + rz * e3[2]).toByte()
+            cls[i] = classify(layout, rx * e1[0] + ry * e1[1] + rz * e1[2], rx * e3[0] + ry * e3[1] + rz * e3[2]).toByte()
         }
 
         // Brightness of the paper and of the grey centre in this photo (median of neutral pixels).
+        // Only spots that are plainly paper, plainly grey or plainly ink set the reference.
         val whiteHist = IntArray(256)
         val greyHist = IntArray(256)
+        val blackHist = IntArray(256)
         for (i in 0 until count) {
-            val c = cls[i].toInt()
-            if (c != WHITE && c != GREY) continue
+            val hist = when (cls[i].toInt()) {
+                WHITE -> whiteHist
+                GREY -> greyHist
+                BLACK -> blackHist
+                else -> continue
+            }
             val p = pixels[i]
-            if (!neutral(p, loose = true)) continue
-            if (c == WHITE) whiteHist[brightness(p)]++ else greyHist[brightness(p)]++
+            if (neutral(p, loose = true)) hist[brightness(p)]++
         }
         val white = median(whiteHist)
         val grey = median(greyHist)
+        // Ink of the black squares (second sheet only); a dark object part is often a little
+        // lighter than the ink, so near the object it must match the ink, not just be dark.
+        val black = median(blackHist)?.takeIf { white != null && it < 0.5f * white }
 
         val sheet = BooleanArray(count)
         for (i in 0 until count) {
@@ -104,16 +129,14 @@ object SheetFilter {
             val p = pixels[i]
             val b = brightness(p)
             val tight = isNear[i]
-            sheet[i] = when (c) {
-                // Near the object, a marker or the page edge is only black ink or bright paper.
-                ANY -> if (!tight) neutral(p, loose = true) else white != null && neutral(p, loose = false) &&
-                    (b < 0.3f * white || (b > 0.85f * white && b < 1.15f * white))
-                WHITE -> white != null && neutral(p, loose = !tight) &&
-                    if (tight) b > 0.85f * white && b < 1.15f * white else b > 0.45f * white
-                GREY -> grey != null && neutral(p, loose = !tight) &&
-                    if (tight) b > 0.8f * grey && b < 1.2f * grey else b < 1.5f * grey
-                else -> false
-            }
+            // Near the object, only a close match counts: paper or grey within a narrow band,
+            // ink well darker than the paper.
+            sheet[i] = ((c and WHITE) != 0 && white != null && neutral(p, loose = !tight) &&
+                if (tight) b > 0.85f * white && b < 1.15f * white else b > 0.45f * white) ||
+                ((c and GREY) != 0 && grey != null && neutral(p, loose = !tight) &&
+                    if (tight) b > 0.8f * grey && b < 1.2f * grey else b < 1.5f * grey) ||
+                ((c and BLACK) != 0 && neutral(p, loose = !tight) &&
+                    if (tight) white != null && b < 0.3f * white && (black == null || b < black + 0.08f * white) else true)
         }
 
         // Keep only sheet pixels connected to the background through sheet pixels.
@@ -150,13 +173,39 @@ object SheetFilter {
         return b * b - c > 0f
     }
 
-    private fun classify(x: Float, z: Float): Int {
+    private fun classify(layout: Int, x: Float, z: Float): Int {
         val ax = abs(x)
         val az = abs(z)
         if (ax > HALF_WIDTH + OUTER_MARGIN || az > HALF_LENGTH + OUTER_MARGIN) return OFF
         if (ax > HALF_WIDTH - EDGE_BAND || az > HALF_LENGTH - EDGE_BAND) return ANY
-        for ((mx, mz) in MARKERS) if (abs(x - mx) <= MARKER_HALF && abs(z - mz) <= MARKER_HALF) return ANY
-        return if (ax <= GREY_HALF_WIDTH && az <= GREY_HALF_LENGTH) GREY else WHITE
+        return if (layout == 2) classifyV2(x, z, ax, az) else classifyV1(x, z, ax, az)
+    }
+
+    private fun classifyV1(x: Float, z: Float, ax: Float, az: Float): Int {
+        for ((mx, mz) in V1_MARKERS) if (abs(x - mx) <= V1_MARKER_HALF && abs(z - mz) <= V1_MARKER_HALF) return ANY
+        return if (ax <= V1_GREY_HALF_WIDTH && az <= V1_GREY_HALF_LENGTH) GREY else WHITE
+    }
+
+    private fun classifyV2(x: Float, z: Float, ax: Float, az: Float): Int {
+        val gx = V2_GREY_HALF_WIDTH
+        val gz = V2_GREY_HALF_LENGTH
+        val e = V2_SQUARE_EDGE
+        if (ax <= gx - e && az <= gz - e) return if (az >= V2_TEXT_FROM) GREY or WHITE else GREY
+        if (ax <= gx + e && az <= gz + e) return GREY or ANY
+        val col = (x - V2_LEFT) / V2_SQUARE
+        val row = (z - V2_TOP) / V2_SQUARE
+        if (col < 0f || row < 0f || col >= V2_COLUMNS || row >= V2_ROWS) {
+            // Paper around the board; its border may show either.
+            val nearBoard = col > -e / V2_SQUARE && row > -e / V2_SQUARE &&
+                col < V2_COLUMNS + e / V2_SQUARE && row < V2_ROWS + e / V2_SQUARE
+            return if (nearBoard) ANY else WHITE
+        }
+        val fx = col - col.toInt()
+        val fz = row - row.toInt()
+        val edge = e / V2_SQUARE
+        if (fx < edge || fx > 1f - edge || fz < edge || fz > 1f - edge) return ANY
+        // Top-left square black; white squares hold a marker (black and white).
+        return if ((col.toInt() + row.toInt()) % 2 == 0) BLACK else ANY
     }
 
     private fun brightness(p: Int): Int = ((p shr 16 and 0xFF) + (p shr 8 and 0xFF) + (p and 0xFF)) / 3

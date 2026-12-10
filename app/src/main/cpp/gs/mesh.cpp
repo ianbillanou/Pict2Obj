@@ -117,6 +117,200 @@ void carveBySurface(std::vector<float>& field, int N, Vec3 origin, float cell, c
     field.swap(carved);
 }
 
+
+// Coverage of each view by an occupancy grid, at size × size pixels: every occupied voxel marks
+// its projected footprint.
+std::vector<uint8_t> coverage(const std::vector<uint8_t>& occupied, int N, Vec3 origin, float cell, const Camera& cam, int size) {
+    std::vector<uint8_t> covered(static_cast<size_t>(size) * size, 0);
+    if (cam.width <= 1 || cam.height <= 1) return covered;
+    const float sx = static_cast<float>(size) / cam.width, sy = static_cast<float>(size) / cam.height;
+    const float focal = std::sqrt(std::fabs(cam.A[0] * cam.A[4] - cam.A[1] * cam.A[3])) * std::max(sx, sy);
+    for (int idx = 0; idx < N * N * N; ++idx) {
+        if (!occupied[idx]) continue;
+        const int i = idx % N, j = (idx / N) % N, k = idx / (N * N);
+        const Vec3 q{origin.x + i * cell, origin.y + j * cell, origin.z + k * cell};
+        float u, w, z;
+        if (!projectPoint(cam, q, u, w, z) || !std::isfinite(u) || !std::isfinite(w) || !(z > 1e-4f)) continue;
+        u *= sx;
+        w *= sy;
+        const float r = std::min(8.f, 0.6f * focal * cell / z) + 0.5f;
+        const int x0 = std::max(0, static_cast<int>(std::floor(u - r))), x1 = std::min(size - 1, static_cast<int>(std::floor(u + r)));
+        const int y0 = std::max(0, static_cast<int>(std::floor(w - r))), y1 = std::min(size - 1, static_cast<int>(std::floor(w + r)));
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) covered[static_cast<size_t>(y) * size + x] = 1;
+    }
+    return covered;
+}
+
+// Drops the loose bits of a mesh: connected parts with fewer than `minFraction` of the largest
+// part's triangles (specks of support or background left by a few cut-outs, hollow bubbles).
+void removeSmallParts(Mesh& m, float minFraction) {
+    const size_t nv = m.position.size(), nt = m.index.size() / 3;
+    if (nv == 0 || nt == 0) return;
+    std::vector<uint32_t> parent(nv);
+    for (size_t i = 0; i < nv; ++i) parent[i] = static_cast<uint32_t>(i);
+    auto find = [&](uint32_t a) {
+        while (parent[a] != a) {
+            parent[a] = parent[parent[a]];
+            a = parent[a];
+        }
+        return a;
+    };
+    for (size_t t = 0; t < nt; ++t)
+        for (int k = 1; k < 3; ++k) {
+            const uint32_t a = find(m.index[t * 3]), b = find(m.index[t * 3 + k]);
+            if (a != b) parent[b] = a;
+        }
+    std::vector<uint32_t> triangles(nv, 0);
+    for (size_t t = 0; t < nt; ++t) ++triangles[find(m.index[t * 3])];
+    const uint32_t largest = *std::max_element(triangles.begin(), triangles.end());
+    const double minTriangles = static_cast<double>(minFraction) * largest;
+    std::vector<int64_t> remap(nv, -1);
+    std::vector<Vec3> position;
+    std::vector<uint32_t> index;
+    index.reserve(m.index.size());
+    for (size_t t = 0; t < nt; ++t) {
+        if (triangles[find(m.index[t * 3])] < minTriangles) continue;
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t v = m.index[t * 3 + k];
+            if (remap[v] < 0) {
+                remap[v] = static_cast<int64_t>(position.size());
+                position.push_back(m.position[v]);
+            }
+            index.push_back(static_cast<uint32_t>(remap[v]));
+        }
+    }
+    m.position.swap(position);
+    m.index.swap(index);
+}
+
+// Grows a binary width × height map by `steps` pixels (4-neighbour).
+void grow(std::vector<uint8_t>& map, int width, int height, int steps) {
+    std::vector<uint8_t> next(map.size());
+    for (int s = 0; s < steps; ++s) {
+        next = map;
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x) {
+                const size_t p = static_cast<size_t>(y) * width + x;
+                if (map[p]) continue;
+                if ((x > 0 && map[p - 1]) || (x + 1 < width && map[p + 1]) || (y > 0 && map[p - width]) || (y + 1 < height && map[p + width]))
+                    next[p] = 1;
+            }
+        map.swap(next);
+    }
+}
+
+// Copy of a view for the hull vote (no colours), its mask closed by about 1.2 % of its width:
+// thin cracks and notches that the cut-out left in the object are filled, while real gaps
+// (handles, spaces between parts) are much wider and stay.
+View votingView(const View& v) {
+    View out;
+    out.cam = v.cam;
+    out.partial = v.partial;
+    out.alpha = v.alpha;
+    const int w = v.cam.width, h = v.cam.height;
+    if (w <= 1 || h <= 1 || v.alpha.size() != static_cast<size_t>(w) * h) return out;
+    const int radius = std::max(1, static_cast<int>(std::lround(0.012 * w)));
+    std::vector<uint8_t> closed(v.alpha.size());
+    for (size_t i = 0; i < closed.size(); ++i) closed[i] = v.alpha[i] > 127;
+    grow(closed, w, h, radius);
+    for (auto& c : closed) c = !c;
+    grow(closed, w, h, radius);  // shrinks the mask back by growing its complement
+    for (size_t i = 0; i < closed.size(); ++i)
+        if (!closed[i]) out.alpha[i] = 255;
+    return out;
+}
+
+// Tolerant visual hull, after Tabb (CVPR 2013): silhouette errors are counted both ways.
+// A strict vote cuts through thin or low-contrast objects as soon as a few masks have holes;
+// a loose vote fattens objects that only a few views can carve (flat ones). For each candidate
+// agreement, a coarse hull is projected back into every view and two errors are summed: mask
+// pixels the hull leaves unexplained, and hull pixels outside the mask (both counted only past
+// a small edge margin, so pose error along the outline does not count). The agreement with the
+// fewest errors wins.
+float chooseAgreement(const std::vector<View>& views, const MeshParams& p, const float* candidates, int nc, int threads) {
+    const int N = 112, size = 160, margin = 3;
+    const float half = p.radius * 1.6f;
+    const float cell = 2 * half / (N - 1);
+    const Vec3 origin{p.center.x - half, p.center.y - half, p.center.z - half};
+    const float floorY = p.floorY + 0.5f * cell;
+    std::vector<uint8_t> level(static_cast<size_t>(N) * N * N, 0);  // bit c set = inside at candidate c
+    parallelFor(N * N * N, threads, 512, [&](int idx, int) {
+        const int i = idx % N, j = (idx / N) % N, k = idx / (N * N);
+        const Vec3 q{origin.x + i * cell, origin.y + j * cell, origin.z + k * cell};
+        if (q.y < floorY || dot(sub(q, p.center), sub(q, p.center)) > half * half) return;
+        float values[256];
+        int count = 0;
+        for (const View& v : views) {
+            float u, w, z;
+            bool inFront = projectPoint(v.cam, q, u, w, z);
+            if (v.partial && (!inFront || u < 0 || w < 0 || u > v.cam.width - 1 || w > v.cam.height - 1)) continue;
+            if (count < 256) values[count++] = inFront ? sampleAlpha(v, u, w) : 0.0f;
+        }
+        if (count == 0) return;
+        std::sort(values, values + count);
+        uint8_t bits = 0;
+        for (int c = 0; c < nc; ++c) {
+            const int kth = std::clamp(static_cast<int>((1 - candidates[c]) * count), 0, count - 1);
+            if (values[kth] > 0.5f) bits |= static_cast<uint8_t>(1u << c);
+        }
+        level[idx] = bits;
+    });
+    // Mask of each view at the coverage size, and its grown copy (for the outside error).
+    const size_t nv = views.size();
+    std::vector<std::vector<uint8_t>> mask(nv), maskGrown(nv);
+    parallelFor(static_cast<int>(nv), threads, 1, [&](int vi, int) {
+        const View& v = views[vi];
+        mask[vi].assign(static_cast<size_t>(size) * size, 0);
+        if (v.cam.width <= 1 || v.cam.height <= 1) return;
+        const float sx = static_cast<float>(size) / v.cam.width, sy = static_cast<float>(size) / v.cam.height;
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x)
+                mask[vi][static_cast<size_t>(y) * size + x] = sampleAlpha(v, (x + 0.5f) / sx - 0.5f, (y + 0.5f) / sy - 0.5f) > 0.5f;
+        maskGrown[vi] = mask[vi];
+        grow(maskGrown[vi], size, size, margin);
+    });
+    float best = candidates[0];
+    double bestError = std::numeric_limits<double>::infinity();
+    for (int c = 0; c < nc; ++c) {
+        std::vector<uint8_t> occupied(level.size());
+        long n = 0;
+        for (size_t idx = 0; idx < level.size(); ++idx) n += occupied[idx] = (level[idx] >> c) & 1;
+        if (n == 0) continue;
+        std::vector<long> perView(nv, 0), unexplainedView(nv, 0), outsideView(nv, 0);
+        parallelFor(static_cast<int>(nv), threads, 1, [&](int vi, int) {
+            std::vector<uint8_t> covered = coverage(occupied, N, origin, cell, views[vi].cam, size);
+            std::vector<uint8_t> coveredGrown = covered;
+            grow(coveredGrown, size, size, margin);
+            long a = 0, b = 0;
+            for (size_t px = 0; px < covered.size(); ++px) {
+                if (mask[vi][px] && !coveredGrown[px]) ++a;
+                if (covered[px] && !maskGrown[vi][px]) ++b;
+            }
+            unexplainedView[vi] = a;
+            outsideView[vi] = b;
+            perView[vi] = a + b;
+        });
+        // Robust total: the views with the most errors are left out (their masks are the likely
+        // culprits, whatever the hull), so a few bad cut-outs cannot decide.
+        std::sort(perView.begin(), perView.end());
+        const size_t kept = std::max<size_t>(1, nv - nv / 5);
+        double error = 0;
+        for (size_t i = 0; i < kept; ++i) error += static_cast<double>(perView[i]);
+        long ua = 0, ob = 0;
+        for (size_t i = 0; i < nv; ++i) {
+            ua += unexplainedView[i];
+            ob += outsideView[i];
+        }
+        std::fprintf(stderr, "agreement %.2f: unexplained %ld, outside %ld, robust error %.0f\n", candidates[c], ua, ob, error);
+        if (error < bestError) {
+            bestError = error;
+            best = candidates[c];
+        }
+    }
+    return best;
+}
+
 }  // namespace
 
 SurfacePoints readSplatSurface(const std::string& path, float minOpacity) {
@@ -164,7 +358,20 @@ SurfacePoints readSplatSurface(const std::string& path, float minOpacity) {
 }
 
 
-Mesh buildMesh(const std::vector<View>& views, const MeshParams& p, int threads) {
+Mesh buildMesh(const std::vector<View>& inputViews, const MeshParams& params, int threads) {
+    MeshParams p = params;
+    // Tolerant hull: vote on masks with their thin cracks closed, at an agreement chosen per scan.
+    std::vector<View> closedViews;
+    if (p.autoAgreement) {
+        closedViews.resize(inputViews.size());
+        parallelFor(static_cast<int>(inputViews.size()), threads, 1, [&](int i, int) { closedViews[i] = votingView(inputViews[i]); });
+    }
+    const std::vector<View>& views = p.autoAgreement ? closedViews : inputViews;
+    if (p.autoAgreement && !views.empty()) {
+        static const float kCandidates[] = {0.85f, 0.8f, 0.75f, 0.7f, 0.65f};
+        p.agreement = chooseAgreement(views, p, kCandidates, 5, threads);
+        std::fprintf(stderr, "tolerant hull: agreement %.2f\n", p.agreement);
+    }
     const int N = p.resolution;
     const float half = p.radius * 1.6f;
     const float cell = 2 * half / (N - 1);
@@ -192,7 +399,7 @@ Mesh buildMesh(const std::vector<View>& views, const MeshParams& p, int threads)
             if (count < 256) values[count++] = a;
         }
         if (count == 0) return;
-        int kth = static_cast<int>((1 - p.agreement) * count);
+        int kth = std::clamp(static_cast<int>((1 - p.agreement) * count), 0, count - 1);
         std::nth_element(values, values + kth, values + count);
         field[idx] = values[kth];
     });
@@ -200,6 +407,8 @@ Mesh buildMesh(const std::vector<View>& views, const MeshParams& p, int threads)
     // 1b. Optional carving by the splat surface: a voxel is free space when, in enough views,
     // the splat's nearest surface along the pixel's ray lies clearly behind it.
     if (p.surface && !p.surface->center.empty() && !views.empty()) carveBySurface(field, N, origin, cell, views, *p.surface, threads);
+    closedViews.clear();
+    closedViews.shrink_to_fit();  // the colour pass below uses the original views
 
     // 2. Surface nets: one vertex per cell crossing the 0.5 level, one quad per crossing edge.
     Mesh m;
@@ -268,18 +477,19 @@ Mesh buildMesh(const std::vector<View>& views, const MeshParams& p, int threads)
                 }
             }
 
-    // 3. Smooth away the voxel steps, keep the volume (Taubin).
+    // 3. Drop loose specks, then smooth away the voxel steps, keeping the volume (Taubin).
+    removeSmallParts(m, 0.02f);
     taubinSmooth(m, 8);
     computeNormals(m);
 
     // 4. Colour: each vertex takes the photos that face it best and actually see it.
     const int depthSize = 256;
-    std::vector<std::vector<float>> depths(views.size());
-    parallelFor(static_cast<int>(views.size()), threads, 1, [&](int vi, int) {
-        depths[vi] = depthMap(m, views[vi].cam, depthSize);
+    std::vector<std::vector<float>> depths(inputViews.size());
+    parallelFor(static_cast<int>(inputViews.size()), threads, 1, [&](int vi, int) {
+        depths[vi] = depthMap(m, inputViews[vi].cam, depthSize);
     });
-    std::vector<Vec3> centers(views.size());
-    for (size_t vi = 0; vi < views.size(); ++vi) centers[vi] = cameraCenter(views[vi].cam);
+    std::vector<Vec3> centers(inputViews.size());
+    for (size_t vi = 0; vi < inputViews.size(); ++vi) centers[vi] = cameraCenter(inputViews[vi].cam);
     m.color.assign(m.position.size() * 4, 255);
     const float depthTolerance = 2.5f * cell;
     parallelFor(static_cast<int>(m.position.size()), threads, 256, [&](int vtx, int) {
@@ -287,8 +497,8 @@ Mesh buildMesh(const std::vector<View>& views, const MeshParams& p, int threads)
         const Vec3 n = m.normal[vtx];
         struct Sample { float w, rgb[3]; };
         Sample best[3] = {{0, {0, 0, 0}}, {0, {0, 0, 0}}, {0, {0, 0, 0}}};
-        for (size_t vi = 0; vi < views.size(); ++vi) {
-            const View& v = views[vi];
+        for (size_t vi = 0; vi < inputViews.size(); ++vi) {
+            const View& v = inputViews[vi];
             float facing = dot(n, normalize(sub(centers[vi], q)));
             if (facing <= 0.2f) continue;
             float u, w, z;

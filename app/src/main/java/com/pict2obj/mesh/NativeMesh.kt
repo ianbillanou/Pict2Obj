@@ -34,7 +34,6 @@ object NativeMesh {
         floorY: Float,
         atlasSize: Int,
         options: MeshOptions,
-        splat: File?,
         glb: File,
     ): Int {
         // After the 5 shape values: one flag per view, 1 for a close-up (only part of the object in frame).
@@ -47,7 +46,6 @@ object NativeMesh {
             pack(textureViews.map { it.camera }),
             atlasSize,
             floatArrayOf(options.resolution.toFloat(), options.alignPasses.toFloat(), options.sharpness),
-            splat?.path,
             glb.path,
         )
     }
@@ -72,7 +70,6 @@ object NativeMesh {
         textureCameras: FloatArray,
         atlasSize: Int,
         options: FloatArray,
-        splatPath: String?,
         glbPath: String,
     ): Int
 }

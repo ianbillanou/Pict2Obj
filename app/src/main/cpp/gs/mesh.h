@@ -29,6 +29,8 @@ struct MeshParams {
     float floorY;         // support plane height: nothing below it
     int resolution = 128; // voxels along each axis
     float agreement = 0.85f;  // fraction of views that must see a point inside the silhouette
+    // Tolerant hull: pick the agreement per scan, from the silhouette errors (see chooseAgreement).
+    bool autoAgreement = false;
     // Optional: carve the hull where the splat's surface shows free space in front of it
     // (hollows and concave parts a silhouette cannot see). Null = plain visual hull.
     const SurfacePoints* surface = nullptr;

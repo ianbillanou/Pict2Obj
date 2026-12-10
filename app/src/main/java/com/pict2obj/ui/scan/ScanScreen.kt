@@ -56,7 +56,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pict2obj.R
-import com.pict2obj.recon.SplatQuality
 import com.pict2obj.mesh.MeshViewer
 import com.pict2obj.ui.arphoto.ArMediaSection
 import com.pict2obj.studio.nearest
@@ -127,7 +126,6 @@ private fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, onOpenArPhoto:
                 is StudioState.Ready -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TabChip(uiState.tab, ScanTab.Mesh, R.string.scan_tab_3d, actions)
-                        TabChip(uiState.tab, ScanTab.Splat, R.string.scan_tab_splat, actions)
                         TabChip(uiState.tab, ScanTab.Photos, R.string.scan_tab_photos, actions)
                     }
                     Spacer(Modifier.height(8.dp))
@@ -140,7 +138,6 @@ private fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, onOpenArPhoto:
                             actions::process,
                         )
                         ScanTab.Mesh -> MeshTab(uiState, actions)
-                        ScanTab.Splat -> Model(uiState, actions)
                     }
                 }
             }
@@ -264,107 +261,6 @@ private fun Spin(
     }
 }
 
-@Composable
-private fun Model(uiState: ScanUiState, actions: ScanActions) {
-    when (val model = uiState.model) {
-        ModelState.None -> {
-            Text(stringResource(R.string.scan_model_explain), style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(16.dp))
-            SplatQualityChooser(uiState.splatQuality, actions::selectSplatQuality)
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = actions::createModel, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                Text(stringResource(R.string.scan_model_button), style = MaterialTheme.typography.titleMedium)
-            }
-        }
-        is ModelState.Training -> {
-            val view = LocalView.current
-            DisposableEffect(Unit) {
-                view.keepScreenOn = true
-                onDispose { view.keepScreenOn = false }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White),
-            ) {
-                model.preview?.let {
-                    Image(bitmap = it, contentDescription = null, modifier = Modifier.fillMaxSize())
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            LinearProgressIndicator(progress = { model.iteration.toFloat() / model.total }, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(8.dp))
-            val remaining = model.remainingMs?.let { ((it + 59_999) / 60_000).toInt() }
-            Text(
-                if (remaining == null) {
-                    stringResource(R.string.scan_model_training_start)
-                } else {
-                    stringResource(R.string.scan_model_training, model.iteration * 100 / model.total, remaining)
-                },
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                stringResource(R.string.scan_model_keep_open),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        ModelState.Ready -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White)
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, gestureZoom, _ ->
-                            if (gestureZoom != 1f) actions.zoomBy(gestureZoom)
-                            actions.orbit(pan.x, pan.y)
-                        }
-                    },
-            ) {
-                uiState.modelFrame?.let {
-                    Image(
-                        bitmap = it,
-                        contentDescription = stringResource(R.string.scan_model_description),
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                stringResource(R.string.scan_model_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = actions::shareModelImage, enabled = !uiState.isSharing, modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.scan_share_image))
-                }
-                Button(onClick = actions::shareModel, enabled = !uiState.isSharing, modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.scan_share_ply))
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            SplatQualityChooser(uiState.splatQuality, actions::selectSplatQuality)
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = actions::createModel, enabled = !uiState.isSharing, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.scan_model_redo))
-            }
-        }
-        ModelState.Failed -> {
-            Text(stringResource(R.string.scan_model_failed), color = MaterialTheme.colorScheme.error)
-            Spacer(Modifier.height(16.dp))
-            SplatQualityChooser(uiState.splatQuality, actions::selectSplatQuality)
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = actions::createModel) { Text(stringResource(R.string.scan_retry)) }
-        }
-    }
-}
-
 private fun shareFile(context: Context, file: File, mimeType: String) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val send = Intent(Intent.ACTION_SEND).apply {
@@ -452,34 +348,3 @@ private const val DEGREES_PER_PX = 0.35f
 private const val MIN_SPIN_ZOOM = 0.5f
 private const val MAX_SPIN_ZOOM = 4f
 private const val SHARE_SET_SIZE = 8
-
-/** Quality / time trade-off of the GPU splat. Hidden when the phone trains on the CPU. */
-@Composable
-private fun SplatQualityChooser(selected: SplatQuality?, onSelect: (SplatQuality) -> Unit) {
-    if (selected == null) return
-    Text(stringResource(R.string.scan_splat_quality), style = MaterialTheme.typography.titleSmall)
-    Spacer(Modifier.height(4.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        SplatQuality.entries.forEach { quality ->
-            val label = when (quality) {
-                SplatQuality.Fast -> R.string.scan_splat_fast
-                SplatQuality.Normal -> R.string.scan_splat_normal
-                SplatQuality.Fine -> R.string.scan_splat_fine
-            }
-            FilterChip(
-                selected = quality == selected,
-                onClick = { onSelect(quality) },
-                label = {
-                    Column {
-                        Text(stringResource(label))
-                        Text(
-                            stringResource(R.string.scan_splat_minutes, quality.estimatedMinutes),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}

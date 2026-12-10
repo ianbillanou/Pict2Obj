@@ -23,7 +23,6 @@
     <string name="scan_share_chooser">Envoyer les photos</string>
 
     <string name="scan_tab_3d">Objet 3D</string>
-    <string name="scan_tab_splat">Splat (essai)</string>
     <string name="scan_mesh_explain">L\'appli fabrique un objet 3D classique (fichier .glb) à partir des photos détourées : il s\'ouvre dans un navigateur, sur Windows ou dans une annonce. Quelques secondes suffisent.</string>
     <string name="scan_mesh_button">Créer l\'objet 3D</string>
     <string name="scan_mesh_building">Fabrication de l\'objet 3D…</string>
@@ -31,21 +30,7 @@
     <string name="scan_mesh_redo">Refaire l\'objet 3D</string>
     <string name="scan_share_image">Partager l\'image</string>
     <string name="scan_share_glb">Partager le fichier .glb</string>
-    <string name="scan_share_ply">Partager le fichier .ply</string>
     <string name="scan_tab_photos">Photos 360°</string>
-    <string name="scan_model_explain">« Gaussian Splatting » : rendu photo très réaliste, calculé sur la puce graphique du téléphone. Le fichier .ply s\'ouvre dans des visionneuses spéciales. Laisse l\'appli ouverte pendant le calcul.</string>
-    <string name="scan_model_button">Créer l\'objet 3D</string>
-    <string name="scan_model_training_start">Préparation de la 3D…</string>
-    <string name="scan_model_training">Construction de la 3D : %1$d %% · encore environ %2$d min</string>
-    <string name="scan_model_keep_open">Laisse l\'appli ouverte, l\'écran reste allumé pendant le calcul.</string>
-    <string name="scan_model_description">Objet en 3D</string>
     <string name="scan_model_hint">Glisse un doigt pour tourner, pince avec deux doigts pour zoomer.</string>
-    <string name="scan_model_redo">Refaire la 3D</string>
-    <string name="scan_model_failed">La construction de la 3D a échoué.</string>
     <string name="scan_model_share_chooser">Envoyer l\'objet 3D</string>
-    <string name="scan_splat_quality">Qualité du splat</string>
-    <string name="scan_splat_fast">Rapide</string>
-    <string name="scan_splat_normal">Normal</string>
-    <string name="scan_splat_fine">Fin</string>
-    <string name="scan_splat_minutes">≈ %1$d min</string>
 </resources>
