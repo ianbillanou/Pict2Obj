@@ -2,6 +2,7 @@
 //! completed copy of the zip that the phone app can import back.
 
 use crate::scan::{self, Scan};
+use crate::cache::{self, Cache, Data};
 use crate::{align, glb, mesh, splat::SplatPly, texture, train};
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
@@ -147,12 +148,19 @@ fn output_folder(zip: &Path) -> PathBuf {
     }
 }
 
-pub fn run(zip: &Path, settings: Settings, callback: &(dyn Fn(Progress) + Sync), cancel: &AtomicBool) -> Result<Outputs> {
+/// `recompute_all`: ignore the results kept from the previous run of this zip.
+pub fn run(
+    zip: &Path,
+    settings: Settings,
+    recompute_all: bool,
+    callback: &(dyn Fn(Progress) + Sync),
+    cancel: &AtomicBool,
+) -> Result<Outputs> {
     remove_stale_work_dirs();
     let work = std::env::temp_dir().join(format!("pict2obj-pc-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     fs::create_dir_all(&work).context("Dossier temporaire impossible à créer")?;
-    let result = run_in(zip, settings, &work, &Reporter { callback, cancel });
+    let result = run_in(zip, settings, recompute_all, &work, &Reporter { callback, cancel });
     let _ = fs::remove_dir_all(&work);
     result
 }
@@ -174,7 +182,7 @@ fn remove_stale_work_dirs() {
     }
 }
 
-fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<Outputs> {
+fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &Reporter) -> Result<Outputs> {
     let started = Instant::now();
     if !settings.make_glb && !settings.make_splat {
         bail!("Rien à faire : cocher l'objet 3D, le splat, ou les deux");
@@ -205,23 +213,61 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
         );
     }
 
+    // Results kept from the previous run of this zip: start again at the first changed step.
+    let keys = cache::keys(&settings);
+    let mut store = Cache::open(zip, recompute_all);
+    let mut reused: Vec<&str> = Vec::new();
+    let mut store_warning: Option<String> = None;
+    let keep = |store: &mut Cache, step: &str, key: &str, file: &str, data: Data, seconds: f32, extra: serde_json::Value| {
+        let saved = store.put(step, key, file, data, seconds, extra);
+        if let Err(e) = saved {
+            let _ = store.forget(step);
+            Some(format!("Résultats intermédiaires non gardés ({e:#}) : le prochain calcul repartira de cette étape"))
+        } else {
+            None
+        }
+    };
+
     // 2. Splat of the whole scene on the GPU (not needed for a silhouette-shaped GLB alone).
-    let scene = if settings.needs_training() { Some(train_splat(&scan, settings, work, r, &mut report)?) } else { None };
+    let scene = match &keys.splat {
+        None => None,
+        Some(key) => match store.get(cache::SPLAT, key) {
+            Some(path) => {
+                reused.push("splat");
+                Some(path)
+            }
+            None => {
+                let t0 = Instant::now();
+                let path = train_splat(&scan, settings, work, r, &mut report)?;
+                let seconds = t0.elapsed().as_secs_f32();
+                let (steps, res) = settings.training();
+                let extra = json!({ "seconds_per_iteration": seconds / steps.max(1) as f32, "resolution": res });
+                if let Some(w) = keep(&mut store, cache::SPLAT, key, "splat_scene.ply", Data::Copy(&path), seconds, extra) {
+                    store_warning.get_or_insert(w);
+                }
+                Some(path)
+            }
+        },
+    };
     r.check()?;
 
-    // 3. Solid object and mesh.
+    // 3. Solid object and full-detail surface.
     let t1 = Instant::now();
     let (mut ply, gaussians) = match &scene {
         Some(path) => {
+            r.at(0.65, 0.02, 0.0, "Objet 3D : forme", "Lecture du splat".into());
             let ply = SplatPly::read(path)?;
             let g = ply.gaussians()?;
             (Some(ply), g)
         }
         None => (None, Vec::new()),
     };
+    // Support cut measured in the splat when there is one (the silhouette shape keeps the default
+    // cut, so that it does not depend on whether a splat was also made).
     let cut = support_cut(&scan, &gaussians);
-    report.push(format!("Coupe du support à {:.1} mm au-dessus de la feuille", cut * 1000.0));
     let silhouettes = settings.make_glb && settings.fast_shape;
+    let shape_cut = if silhouettes { support_cut(&scan, &[]) } else { cut };
+    report.push(format!("Coupe du support à {:.1} mm au-dessus de la feuille", shape_cut * 1000.0));
     report.push(if silhouettes {
         "Forme de l'objet 3D : silhouettes du téléphone (rapide)".to_owned()
     } else if scan.masks.is_empty() {
@@ -229,12 +275,89 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
     } else {
         "Forme de l'objet 3D : silhouettes du téléphone + creux vus par le splat (précise)".to_owned()
     });
-    let (mut obj, solid) = mesh::build(
-        &scan,
-        if silhouettes { None } else { Some(&gaussians) },
-        &mesh::MeshOptions { resolution: settings.grid, target_triangles: settings.triangles, cut_above_plane: cut },
-        &|f, label| r.at(0.65, 0.12, f, "Objet 3D : forme", label.to_owned()),
-    )?;
+    let options = mesh::MeshOptions { resolution: settings.grid, target_triangles: settings.triangles, cut_above_plane: shape_cut };
+    let cached_shape = store.get(cache::SHAPE, &keys.shape).and_then(|path| {
+        let mesh = mesh::Mesh::from_bytes(&fs::read(&path).ok()?)?;
+        let solid_bytes = fs::read(store.side_file(cache::SHAPE, "solid")?).ok()?;
+        let solid = mesh::Solid::from_bytes(&solid_bytes, scan.object_box, settings.grid)?;
+        Some((mesh, solid))
+    });
+    let (full, solid) = match cached_shape {
+        Some(found) => {
+            reused.push("forme");
+            found
+        }
+        None => {
+            let (full, solid) = mesh::build_shape(
+                &scan,
+                if silhouettes { None } else { Some(&gaussians) },
+                &options,
+                &|f, label| r.at(0.67, 0.08, f, "Objet 3D : forme", label.to_owned()),
+            )?;
+            let solid_file = "forme_solide.bin";
+            let saved = store.put_side_file(cache::SHAPE, solid_file, &solid.to_bytes()).map_err(|e| format!("{e:#}"));
+            let warning = match saved {
+                Ok(()) => keep(
+                    &mut store,
+                    cache::SHAPE,
+                    &keys.shape,
+                    "forme_surface.bin",
+                    Data::Bytes(&full.to_bytes()),
+                    t1.elapsed().as_secs_f32(),
+                    json!({ "solid": solid_file, "grid": settings.grid }),
+                ),
+                Err(e) => Some(format!("Résultats intermédiaires non gardés ({e})")),
+            };
+            if let Some(w) = warning {
+                store_warning.get_or_insert(w);
+            }
+            (full, solid)
+        }
+    };
+    r.check()?;
+
+    // 3b. Simplified to the requested number of triangles, and the photo alignment on it.
+    let t_tri = Instant::now();
+    let cached_tri = store.get(cache::TRIANGLES, &keys.triangles).and_then(|path| {
+        let mesh = mesh::Mesh::from_bytes(&fs::read(&path).ok()?)?;
+        let shifts: Vec<[f32; 2]> = serde_json::from_value(store.extra(cache::TRIANGLES, "shifts")?.clone()).ok()?;
+        Some((mesh, shifts))
+    });
+    let tex_frames = scan.texture_frames();
+    let (mut obj, shifts) = match cached_tri {
+        Some((mesh, shifts)) if shifts.len() == tex_frames.len() || !settings.make_glb => {
+            reused.push("triangles et recalage des photos");
+            (mesh, shifts)
+        }
+        _ => {
+            r.at(0.75, 0.02, 0.0, "Objet 3D : forme", "Simplification".into());
+            let mut obj = full;
+            mesh::finish(&mut obj, options.target_triangles);
+            let shifts = if settings.make_glb {
+                align::align(&obj, &tex_frames, &scan.frames, &scan.masks, &scan.dir, ALIGN_PASSES, &|f, label| {
+                    r.at(0.77, 0.05, f, "Objet 3D : texture", label.to_owned())
+                })?
+            } else {
+                Vec::new()
+            };
+            r.check()?;
+            // Without the GLB no alignment was made: do not keep the step (it would lack it).
+            if settings.make_glb
+                && let Some(w) = keep(
+                    &mut store,
+                    cache::TRIANGLES,
+                    &keys.triangles,
+                    "triangles.bin",
+                    Data::Bytes(&obj.to_bytes()),
+                    t_tri.elapsed().as_secs_f32(),
+                    json!({ "shifts": shifts }),
+                )
+            {
+                store_warning.get_or_insert(w);
+            }
+            (obj, shifts)
+        }
+    };
     report.push(format!(
         "Maillage : grille {} ({:.2} mm), {} triangles en {}",
         settings.grid,
@@ -249,12 +372,27 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
             format!("Creux vus par le splat : {:.1} % de la forme des silhouettes retirés", share * 100.0)
         });
     }
+    if settings.make_glb {
+        let mut moves: Vec<f32> = shifts.iter().map(|s| s[0].hypot(s[1])).collect();
+        moves.sort_by(f32::total_cmp);
+        if let (Some(mid), Some(max)) = (moves.get(moves.len() / 2), moves.last()) {
+            report.push(format!("Recalage des photos : décalage médian {mid:.1} px, maximum {max:.1} px"));
+        }
+    }
     if obj.index.len() / 3 < 2000 {
         bail!(
             "Objet presque vide ({} triangles). Vérifier que la boîte de capture entoure bien l'objet{}.",
             obj.index.len() / 3,
             if silhouettes { " et que le détourage du téléphone est correct" } else { ", ou choisir une qualité plus élevée" }
         );
+    }
+    report.push(if reused.is_empty() {
+        "Étapes reprises du calcul précédent : aucune (tout est recalculé)".to_owned()
+    } else {
+        format!("Étapes reprises du calcul précédent : {}", reused.join(", "))
+    });
+    if let Some(w) = &store_warning {
+        report.push(w.clone());
     }
     r.check()?;
 
@@ -290,16 +428,6 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
     if settings.make_glb {
         let t2 = Instant::now();
         mesh::compute_normals(&mut obj);
-        let tex_frames = scan.texture_frames();
-        let shifts = align::align(&obj, &tex_frames, &scan.frames, &scan.masks, &scan.dir, ALIGN_PASSES, &|f, label| {
-            r.at(0.77, 0.05, f, "Objet 3D : texture", label.to_owned())
-        })?;
-        r.check()?;
-        let mut moves: Vec<f32> = shifts.iter().map(|s| s[0].hypot(s[1])).collect();
-        moves.sort_by(f32::total_cmp);
-        if let (Some(mid), Some(max)) = (moves.get(moves.len() / 2), moves.last()) {
-            report.push(format!("Recalage des photos : décalage médian {mid:.1} px, maximum {max:.1} px"));
-        }
         let textured = texture::build(&obj, &tex_frames, &shifts, &scan.dir, settings.texture, &|f, label| {
             r.at(0.82, 0.13, f, "Objet 3D : texture", label.to_owned())
         })?;
@@ -321,6 +449,9 @@ fn run_in(zip: &Path, settings: Settings, work: &Path, r: &Reporter) -> Result<O
         ));
         let path = folder.join("objet.glb");
         glb::write(&textured, origin, &jpeg, &path)?;
+        if store_warning.is_none() {
+            let _ = store.set_texture_seconds(t2.elapsed().as_secs_f32(), settings.texture);
+        }
         zip_files.push(("mesh/objet.glb", fs::read(&path)?));
         glb_path = Some(path);
     }
