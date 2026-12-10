@@ -44,9 +44,9 @@
     <string name="capture_pass_close">2. Photos de près (détails)</string>
     <string name="capture_progress_close">%1$d photos · directions couvertes %2$d %%</string>
     <string name="capture_go_close">Passer aux photos de près →</string>
-    <string name="capture_distance_far">Trop loin (%1$d cm) : vise %2$d à %3$d cm</string>
-    <string name="capture_distance_good">Bonne distance (%1$d cm)</string>
-    <string name="capture_distance_close">Trop près (%1$d cm) : recule à %2$d cm minimum</string>
+    <string name="capture_distance_far">Trop loin (%1$d cm de l\'objet) : approche-toi à %2$d–%3$d cm</string>
+    <string name="capture_distance_good">Bonne distance (%1$d cm de l\'objet)</string>
+    <string name="capture_distance_close">Trop près (%1$d cm de l\'objet) : recule à %2$d cm minimum, sinon c\'est flou</string>
     <string name="capture_sheet_seen">Feuille repérée sur %1$d / %2$d photos</string>
     <string name="capture_finish">Terminer</string>
     <string name="capture_finished_title">Scan terminé</string>
