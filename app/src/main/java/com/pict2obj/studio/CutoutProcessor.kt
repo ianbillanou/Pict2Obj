@@ -120,9 +120,13 @@ class CutoutProcessor(context: Context) {
             // of sheet or table) and anything below the support plane is cut away.
             val cleaned = HullCleaner.clean(
                 outDir, views, meta.frames.associateBy { it.index }, SIZE,
-                located.center, located.radius * OBJECT_MARGIN, meta.boxBase[1] + FLOOR_MARGIN,
+                located.center, located.radius * CLEAN_MARGIN, meta.boxBase[1] + FLOOR_MARGIN,
             )
-            DebugReport.event(scanDir, "Cutout: volume clean-up changed $cleaned views")
+            DebugReport.event(
+                scanDir,
+                if (cleaned == null) "Cutout: volume clean-up skipped (volume too uncertain)"
+                else "Cutout: volume clean-up changed ${cleaned.changed} views, left ${cleaned.skipped} alone",
+            )
             onProgress(CutoutProgress.Frame(total, total))
             DebugReport.event(
                 scanDir,
@@ -560,6 +564,7 @@ class CutoutProcessor(context: Context) {
         private const val PASS1_SIZE = 512
         private const val FILL = 0.92f
         private const val OBJECT_MARGIN = 1.12f
+        private const val CLEAN_MARGIN = 1.4f // the clean-up volume must not clip tall objects
         private const val EDGE_LOW = 0.35f
         private const val EDGE_HIGH = 0.75f
         private const val HULL_MARGIN = 0.03f
