@@ -251,6 +251,13 @@ private fun CaptureOverlay(
 @Composable
 private fun BoxControls(box: CaptureBox, onBoxChange: (CaptureBox) -> Unit, onConfirm: () -> Unit) {
     OverlayPanel(Modifier.fillMaxWidth()) {
+        // A plain background makes the cut-out (object vs table) much more reliable.
+        Text(
+            stringResource(R.string.capture_plain_background_tip),
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(0xFFFFD54F),
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ShapeButton(R.string.capture_shape_cuboid, box.shape == BoxShape.Cuboid, Modifier.weight(1f)) {
                 onBoxChange(box.withShape(BoxShape.Cuboid))

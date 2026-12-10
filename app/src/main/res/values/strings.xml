@@ -58,6 +58,7 @@
     <string name="guidance_starting">Démarrage de la caméra…</string>
     <string name="guidance_find_surface">Vise la table autour de l\'objet et bouge lentement de gauche à droite. Les petits points jaunes montrent ce que le téléphone reconnaît. Avec la feuille à marqueurs, vise-la simplement.</string>
     <string name="guidance_tap_box">Touche le bas de l\'objet, là où il touche la table.</string>
+    <string name="capture_plain_background_tip">Conseil : pose une grande feuille ou un carton uni, d\'une couleur absente de l\'objet, sous et derrière la feuille à marqueurs. Le détourage sera bien plus propre.</string>
     <string name="guidance_adjust_box">Ajuste la boîte pour qu\'elle entoure tout l\'objet, puis valide. Touche ailleurs pour la déplacer.</string>
     <string name="guidance_adjust_box_on_sheet">Feuille détectée : la boîte est centrée dessus. Ajuste sa taille puis valide (touche la table pour la placer ailleurs).</string>
     <string name="guidance_tracking_lost">Suivi perdu : reviens vers l\'objet lentement.</string>

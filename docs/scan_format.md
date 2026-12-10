@@ -33,6 +33,7 @@ sont celles de la première photo. **Utiliser plutôt celles de chaque photo**, 
 | `sheet_transform_matrix`, `sheet_markers`, `sheet_rms_px` | caméra → repère de la feuille (origine au centre, +Y vers le haut), si la feuille est vue |
 | `arcore_transform_matrix`, `anchor_matrix` | poses ARCore brutes |
 | `timestamp_ns` | horodatage capteur |
+| `camera` | (si caméra partagée) réglages réels de cette photo d'après Camera2 : `focus_distance_diopters` (1/m, 0 = infini ; la focale varie légèrement avec la mise au point), `lens_moving`, `af_state`, `exposure_time_ns`, `iso`, `wb_gains_rggb`, `lens_intrinsic_calibration` [fx, fy, cx, cy, s] (pixels du capteur actif, pas de l'image), `lens_distortion` [k1, k2, k3, p1, p2], `distortion_correction_mode` (0 = aucune, 1 = rapide, 2 = haute qualité) |
 
 ## Feuille A4
 `assets/pict2obj_feuille_A4.pdf`, générée par `tools/make_marker_sheet.py` : 10 marqueurs ArUco 4×4 (ids 0 à 9) de 32 mm en périphérie,

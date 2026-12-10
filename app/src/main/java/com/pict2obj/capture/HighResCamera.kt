@@ -8,18 +8,29 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.media.Image
 import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import android.util.Size
 import com.google.ar.core.Session
 import com.google.ar.core.SharedCamera
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.abs
 
 /** A full-resolution photo grabbed from the shared camera stream. */
-class HighResShot(val nv21: ByteArray, val width: Int, val height: Int)
+class HighResShot(
+    val nv21: ByteArray,
+    val width: Int,
+    val height: Int,
+    /** Lens and sensor settings of this exact frame (focus, exposure, distortion), when known. */
+    val camera: JSONObject?,
+)
 
 /**
  * Runs ARCore through Camera2 "shared camera" so that an extra full-resolution YUV stream can be
@@ -48,7 +59,45 @@ class HighResCamera(private val context: Context) {
 
     var onError: ((String) -> Unit)? = null
 
-    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {}
+    /** Capture results of the last frames, by sensor timestamp (focus breathing changes the focal length). */
+    private val results = LinkedHashMap<Long, JSONObject>()
+
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+            val meta = try {
+                describe(result)
+            } catch (e: Exception) {
+                return
+            }
+            synchronized(results) {
+                results[timestamp] = meta
+                while (results.size > KEEP_RESULTS) results.remove(results.keys.first())
+            }
+        }
+    }
+
+    private fun describe(r: TotalCaptureResult): JSONObject = JSONObject().apply {
+        r.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { put("focus_distance_diopters", it.toDouble()) }
+        r.get(CaptureResult.LENS_STATE)?.let { put("lens_moving", it == CaptureResult.LENS_STATE_MOVING) }
+        r.get(CaptureResult.CONTROL_AF_STATE)?.let { put("af_state", it) }
+        r.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { put("exposure_time_ns", it) }
+        r.get(CaptureResult.SENSOR_SENSITIVITY)?.let { put("iso", it) }
+        r.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let {
+            put("wb_gains_rggb", JSONArray(listOf(it.red, it.greenEven, it.greenOdd, it.blue).map(Float::toDouble)))
+        }
+        r.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.let { put("lens_intrinsic_calibration", JSONArray(it.map(Float::toDouble))) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            r.get(CaptureResult.LENS_DISTORTION)?.let { put("lens_distortion", JSONArray(it.map(Float::toDouble))) }
+            r.get(CaptureResult.DISTORTION_CORRECTION_MODE)?.let { put("distortion_correction_mode", it) }
+        }
+    }
+
+    /** The capture result closest to [timestampNs], within the matching tolerance. */
+    fun cameraInfo(timestampNs: Long): JSONObject? = synchronized(results) {
+        results.entries.minByOrNull { abs(it.key - timestampNs) }
+            ?.takeIf { abs(it.key - timestampNs) <= MATCH_TOLERANCE_NS }?.value
+    }
 
     @SuppressLint("MissingPermission")
     fun open(session: Session) {
@@ -242,7 +291,7 @@ class HighResCamera(private val context: Context) {
             }
             if (match != null) {
                 return try {
-                    HighResShot(ImageQuality.toNv21(match), match.width, match.height)
+                    HighResShot(ImageQuality.toNv21(match), match.width, match.height, cameraInfo(match.timestamp))
                 } finally {
                     match.close()
                 }
@@ -283,5 +332,6 @@ class HighResCamera(private val context: Context) {
         const val MATCH_TOLERANCE_NS = 20_000_000L
         const val RELOCK_DELAY_MS = 1000L
         const val MAX_PINNED = 3
+        const val KEEP_RESULTS = 60
     }
 }

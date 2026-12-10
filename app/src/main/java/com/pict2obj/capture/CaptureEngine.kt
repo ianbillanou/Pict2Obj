@@ -828,6 +828,7 @@ class CaptureEngine(
                             intrinsics, report.sharpness, sector, timestamp,
                             pass = if (shotPass == CapturePass.Overview) "overview" else "close",
                             imageSource = if (full != null) "full_resolution" else "arcore_cpu",
+                            camera = full?.camera ?: if (sharedCamera) highRes.cameraInfo(timestamp) else null,
                         )
                         (if (full != null) acceptedSharpnessFull else acceptedSharpness) += report.sharpness
                         sector?.let { coverage.markFilled(it) }
@@ -981,9 +982,9 @@ class CaptureEngine(
         const val SHEET_MAX_AGE_NS = 2_000_000_000L
         const val SPEED_SMOOTHING_S = 0.2f
         const val MIN_SHARPNESS = 10.0
-        /** Close-up photos: distance from the box surface. Below ~10 cm the S24 cannot focus. */
-        const val CLOSE_MIN_FROM_SURFACE_M = 0.10f
-        const val CLOSE_MAX_FROM_SURFACE_M = 0.15f
+        /** Close-up photos: distance from the box surface, ~15 cm: depth of field, and more of the sheet in view. */
+        const val CLOSE_MIN_FROM_SURFACE_M = 0.13f
+        const val CLOSE_MAX_FROM_SURFACE_M = 0.18f
         const val MAX_PENDING_SAVES = 3
         const val OVERVIEW_DONE_FRACTION = 0.9f
 
