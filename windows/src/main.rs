@@ -35,6 +35,20 @@ fn main() -> anyhow::Result<()> {
         if let Some(res) = args.get(5).and_then(|s| s.parse().ok()) {
             settings.max_resolution = res;
         }
+        // Optional 6th argument: "glb" or "splat" to make only that.
+        match args.get(6).map(String::as_str) {
+            Some("glb") => settings.make_splat = false,
+            Some("splat") => {
+                settings.make_glb = false;
+                settings.make_splat = true;
+            }
+            Some("les-deux") => settings.make_splat = true,
+            _ => {}
+        }
+        // Optional 7th argument: "precise" for the splat-based shape.
+        if args.get(7).map(String::as_str) == Some("precise") {
+            settings.fast_shape = false;
+        }
         let cancel = AtomicBool::new(false);
         let last = std::sync::Mutex::new(String::new());
         let out = pipeline::run(&zip, settings, &|p| {

@@ -196,11 +196,40 @@ impl eframe::App for App {
                     ui.horizontal(|ui| {
                         for p in Preset::ALL {
                             if ui.selectable_label(self.preset == p, p.label()).clicked() {
+                                let old = self.settings;
                                 self.preset = p;
-                                self.settings = p.settings();
+                                self.settings = Settings {
+                                    make_glb: old.make_glb,
+                                    make_splat: old.make_splat,
+                                    fast_shape: old.fast_shape,
+                                    ..p.settings()
+                                };
                             }
                         }
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("Créer :");
+                        ui.checkbox(&mut self.settings.make_glb, "l'objet 3D (GLB)");
+                        ui.checkbox(&mut self.settings.make_splat, "le splat (PLY)");
+                    });
+                    if self.settings.make_glb {
+                        ui.horizontal(|ui| {
+                            ui.label("Forme de l'objet 3D :");
+                            ui.radio_value(&mut self.settings.fast_shape, true, "Silhouettes (rapide)");
+                            ui.radio_value(&mut self.settings.fast_shape, false, "Carte graphique (précise)");
+                        });
+                        ui.label(if self.settings.fast_shape {
+                            "Silhouettes : forme tirée du détourage fait sur le téléphone (1 à 2 min). Les creux sont bouchés."
+                        } else {
+                            "Carte graphique : forme calculée par un splat court, garde les creux. Plus long."
+                        });
+                    }
+                    if self.settings.needs_training() {
+                        let (steps, res) = self.settings.training();
+                        ui.label(format!("Calcul sur la carte graphique : {steps} itérations, photos à {res} px."));
+                    } else {
+                        ui.label("Pas de calcul de splat : les réglages du splat ne servent pas.");
+                    }
                     ui.label("Plus c'est fin, plus c'est long. « Fin » et « Maximum » demandent une carte graphique d'au moins 8 Go et 16 Go de mémoire vive.");
                     egui::CollapsingHeader::new("Réglages détaillés").show(ui, |ui| {
                         let s = &mut self.settings;
@@ -242,7 +271,7 @@ impl eframe::App for App {
                         ctx.request_repaint_after(std::time::Duration::from_millis(500));
                     }
                     _ => {
-                        let ready = self.zip.is_some();
+                        let ready = self.zip.is_some() && (self.settings.make_glb || self.settings.make_splat);
                         if ui.add_enabled(ready, egui::Button::new("Reconstruire")).clicked() {
                             self.start(ctx);
                         }
@@ -256,19 +285,28 @@ impl eframe::App for App {
                         ui.add_space(6.0);
                         ui.colored_label(egui::Color32::from_rgb(0, 120, 0), "Terminé !");
                         ui.label(format!("Dossier : {}", out.folder.display()));
-                        ui.label("objet.glb (objet 3D), splat_objet.ply (splat), et le zip à renvoyer au téléphone.");
+                        let mut made = Vec::new();
+                        if out.glb.is_some() {
+                            made.push("objet.glb (objet 3D)");
+                        }
+                        if out.splat.is_some() {
+                            made.push("splat_objet.ply (splat)");
+                        }
+                        ui.label(format!("{}, et le zip à renvoyer au téléphone.", made.join(", ")));
                         ui.horizontal(|ui| {
                             if ui.button("Ouvrir le dossier").clicked() {
                                 open(&out.folder);
                             }
-                            if ui.button("Voir l'objet 3D").clicked() {
-                                open(&out.glb);
+                            if let Some(glb) = &out.glb
+                                && ui.button("Voir l'objet 3D").clicked()
+                            {
+                                open(glb);
                             }
                         });
                         egui::CollapsingHeader::new("Rapport").show(ui, |ui| {
                             ui.monospace(&out.report);
                         });
-                        let _ = (&out.splat, &out.zip);
+                        let _ = &out.zip;
                     }
                     State::Failed(e) => {
                         ui.add_space(6.0);

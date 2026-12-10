@@ -15,6 +15,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use tokio_stream::StreamExt;
 
+/// The GPU can be set up only once per process (Brush/Burn refuse a second setup): it is
+/// kept for every later reconstruction started from the same window.
+static DEVICE: tokio::sync::OnceCell<brush_process::ProcessDevice> = tokio::sync::OnceCell::const_new();
+
 pub struct TrainOptions {
     pub steps: u32,
     pub max_resolution: u32,
@@ -130,7 +134,7 @@ pub fn train(
         .context("Démarrage du moteur impossible")?;
     // Ok(true) = finished, Ok(false) = cancelled by the user.
     let outcome: Result<bool> = runtime.block_on(async move {
-        let device = burn_init_setup().await;
+        let device = DEVICE.get_or_init(burn_init_setup).await.clone();
         let mut process = create_process_with_device(DataSource::Path(dataset), device, async move |_| Some(config));
         let mut splats = 0u32;
         let mut done = false;
