@@ -11,8 +11,11 @@ import kotlin.math.abs
  * sheet, not the object. Subject segmentation often keeps the sheet with the object.
  *
  * Near the object ([near] sphere), only a close colour match counts, so that white or grey parts
- * of the object are kept. Removed pixels must also connect to the background through other removed
- * pixels: neutral labels inside the object's outline stay.
+ * of the object are kept: the brightness must match the paper or the grey centre within a narrow
+ * band on both sides (a dark grey lid seen against the grey centre was removed when only an upper
+ * bound was used, pepper mill, build 154), and marker areas must be black ink or bright paper.
+ * Removed pixels must also connect to the background through other removed pixels: neutral labels
+ * inside the object's outline stay.
  */
 object SheetFilter {
     // Sheet layout (tools/make_marker_sheet.py), metres, sheet frame: x across, z along the page.
@@ -102,9 +105,13 @@ object SheetFilter {
             val b = brightness(p)
             val tight = isNear[i]
             sheet[i] = when (c) {
-                ANY -> neutral(p, loose = true)
-                WHITE -> white != null && neutral(p, loose = !tight) && b > (if (tight) 0.9f else 0.45f) * white
-                GREY -> grey != null && neutral(p, loose = !tight) && b < (if (tight) 1.15f else 1.5f) * grey
+                // Near the object, a marker or the page edge is only black ink or bright paper.
+                ANY -> if (!tight) neutral(p, loose = true) else white != null && neutral(p, loose = false) &&
+                    (b < 0.3f * white || (b > 0.85f * white && b < 1.15f * white))
+                WHITE -> white != null && neutral(p, loose = !tight) &&
+                    if (tight) b > 0.85f * white && b < 1.15f * white else b > 0.45f * white
+                GREY -> grey != null && neutral(p, loose = !tight) &&
+                    if (tight) b > 0.8f * grey && b < 1.2f * grey else b < 1.5f * grey
                 else -> false
             }
         }
