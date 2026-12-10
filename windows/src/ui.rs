@@ -221,7 +221,7 @@ impl eframe::App for App {
                         ui.label(if self.settings.fast_shape {
                             "Silhouettes : forme tirée du détourage fait sur le téléphone (1 à 2 min). Les creux sont bouchés."
                         } else {
-                            "Carte graphique : forme calculée par un splat court, garde les creux. Plus long."
+                            "Carte graphique : forme des silhouettes, creusée par un splat court là où il voit des creux (anse, intérieur de tasse). Plus long."
                         });
                     }
                     if self.settings.needs_training() {

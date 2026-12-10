@@ -78,6 +78,9 @@ pub struct MeshOptions {
 
 pub struct Solid {
     pub grid: Grid,
+    /// Share of the silhouette shape that the splat hollowed out (None: no such step), and
+    /// whether that was refused as implausible.
+    pub hollowed: Option<(f32, bool)>,
     /// Coarse blocks of `block` voxels that contain or touch the solid (splat cleaning).
     near: Vec<bool>,
     block: usize,
@@ -111,34 +114,59 @@ pub fn build(
     progress: &(dyn Fn(f32, &str) + Sync),
 ) -> Result<(Mesh, Solid)> {
     let grid = Grid::new(scan.object_box, MARGIN, options.resolution);
-    let (mut solid, alpha) = match gaussians {
-        Some(gaussians) => {
-            progress(0.0, "Champ d'occupation");
-            let alpha = occupancy(&grid, gaussians);
-            progress(0.25, "Découpe de l'espace vide par les photos");
-            let solid = carve(&grid, &alpha, &scan.frames, &scan.plane, options.cut_above_plane, &|f| {
-                progress(0.25 + 0.35 * f, "Découpe de l'espace vide par les photos")
-            });
-            (solid, Some(alpha))
-        }
-        None => {
-            if scan.masks.is_empty() {
-                bail!(
-                    "Ce zip ne contient pas les détourages du téléphone. Lancer le détourage sur le téléphone \
-                     avant de partager le zip, ou choisir la forme « Carte graphique »."
-                );
-            }
-            let free = outside_or_below(&grid, &scan.plane, options.cut_above_plane);
-            (free.into_par_iter().map(|f| !f).collect::<Vec<bool>>(), None)
-        }
-    };
-    if !scan.masks.is_empty() {
-        progress(0.6, "Découpe par les détourages du téléphone");
-        // Silhouettes alone: empty as soon as 20 % of the photos see background there (the phone
-        // used 15 %). After a splat, which already shaped the object: a 2/3 majority.
-        let (min_seen, background_share) = if alpha.is_some() { (4, 2.0 / 3.0) } else { (3, 0.2) };
-        carve_with_masks(&grid, &mut solid, &scan.frames, &scan.masks, min_seen, background_share);
+    let below = outside_or_below(&grid, &scan.plane, options.cut_above_plane);
+    let silhouettes = !scan.masks.is_empty();
+    if gaussians.is_none() && !silhouettes {
+        bail!(
+            "Ce zip ne contient pas les détourages du téléphone. Lancer le détourage sur le téléphone \
+             avant de partager le zip, ou choisir la forme « Carte graphique »."
+        );
     }
+    // The base shape: the phone's silhouettes when they are in the zip (robust, even on shiny or
+    // see-through objects), otherwise the splat seen by every photo.
+    let mut solid: Vec<bool> = below.par_iter().map(|&b| !b).collect();
+    if silhouettes {
+        progress(0.05, "Découpe par les détourages du téléphone");
+        // Empty as soon as 20 % of the photos see background there (the phone used 15 %).
+        carve_with_masks(&grid, &mut solid, &scan.frames, &scan.masks, 3, 0.2);
+    }
+    let alpha = gaussians.map(|g| {
+        progress(0.15, "Champ d'occupation du splat");
+        occupancy(&grid, g)
+    });
+    let mut hollowed = None;
+    if let Some(alpha) = &alpha {
+        progress(0.25, "Découpe de l'espace vide par les photos");
+        let report = |f: f32| progress(0.25 + 0.35 * f, "Découpe de l'espace vide par les photos");
+        if silhouettes {
+            // Only the hollows the silhouettes cannot see (inside a cup, under a handle): empty
+            // in the splat, seen through by at least 4 photos with a safety margin, and at least
+            // 5 mm wide (thin see-through spots in a wall, like transparent plastic, are kept).
+            let margin = (1.5e-3f32).max(2.0 * grid.vs);
+            let votes = see_past_votes(&grid, alpha, &scan.frames, &solid, margin, &report);
+            let hollow: Vec<bool> = (0..grid.len())
+                .into_par_iter()
+                .map(|n| solid[n] && votes[n] >= 4 && alpha[n] < 0.3)
+                .collect();
+            drop(votes);
+            let r = ((2.5e-3 / grid.vs).ceil() as usize).max(1);
+            let hollow = open_set(&grid, &hollow, r);
+            let before = solid.par_iter().filter(|&&s| s).count();
+            let removed = hollow.par_iter().filter(|&&h| h).count();
+            let share = if before > 0 { removed as f32 / before as f32 } else { 0.0 };
+            // Hollowing out most of the object means the splat did not see it (too short a
+            // training, see-through object): keep the silhouette shape then.
+            let refused = share > 0.5;
+            if !refused {
+                solid.par_iter_mut().zip(hollow.par_iter()).for_each(|(s, &h)| *s = *s && !h);
+            }
+            hollowed = Some((share, refused));
+        } else {
+            let votes = see_past_votes(&grid, alpha, &scan.frames, &solid, 0.75 * grid.vs, &report);
+            solid.par_iter_mut().zip(votes.par_iter()).for_each(|(s, &v)| *s = *s && v == 0);
+        }
+    }
+    drop(below);
     progress(0.65, "Nettoyage des morceaux isolés");
     let kept = keep_main_parts(&grid, &mut solid);
     if kept == 0 {
@@ -155,7 +183,7 @@ pub fn build(
     }
     progress(0.85, "Lissage");
     taubin_smooth(&mut mesh, 6);
-    if let Some(alpha) = alpha {
+    if let Some(alpha) = alpha.filter(|_| !silhouettes) {
         compute_normals(&mut mesh);
         snap_to_splat(&grid, &alpha, &scan.plane, options.cut_above_plane, &mut mesh);
         drop(alpha);
@@ -167,7 +195,7 @@ pub fn build(
     progress(1.0, "Maillage terminé");
     let block = ((0.003 / grid.vs).ceil() as usize).max(1);
     let (bx, by, bz) = (grid.nx.div_ceil(block), grid.ny.div_ceil(block), grid.nz.div_ceil(block));
-    Ok((mesh, Solid { grid, near, block, bx, by, bz }))
+    Ok((mesh, Solid { grid, hollowed, near, block, bx, by, bz }))
 }
 
 struct Prepared {
@@ -260,11 +288,18 @@ fn outside_or_below(grid: &Grid, plane: &Plane, cut: f32) -> Vec<bool> {
         .collect()
 }
 
-/// Space carving: a voxel is empty when some photo sees past it (the first surface along its
-/// line of sight is farther away). Returns the solid voxels.
-fn carve(grid: &Grid, alpha: &[f32], frames: &[Frame], plane: &Plane, cut: f32, progress: &(dyn Fn(f32) + Sync)) -> Vec<bool> {
+/// Space carving: for every candidate voxel, the number of photos that see past it (the first
+/// splat surface along its line of sight is farther away by more than `margin`).
+fn see_past_votes(
+    grid: &Grid,
+    alpha: &[f32],
+    frames: &[Frame],
+    candidate: &[bool],
+    margin: f32,
+    progress: &(dyn Fn(f32) + Sync),
+) -> Vec<u8> {
     let vs = grid.vs;
-    let mut free = outside_or_below(grid, plane, cut);
+    let mut votes = vec![0u8; grid.len()];
     // Occupied voxels with at least one empty neighbour: the ones a photo can see first.
     let is_occ = |n: usize| alpha[n] > 0.5;
     let occupied: Vec<Vec3> = (0..grid.len())
@@ -289,15 +324,10 @@ fn carve(grid: &Grid, alpha: &[f32], frames: &[Frame], plane: &Plane, cut: f32, 
             grid.world(i as f32, j as f32, k as f32)
         })
         .collect();
-    if occupied.is_empty() {
-        return vec![false; grid.len()];
-    }
     let center = grid.object_box.center();
-    // Strictly in front of the first surface voxel (whose centre the depth map holds).
-    let margin = 0.75 * vs;
     let plane_size = grid.nx * grid.ny;
     for (n, f) in frames.iter().enumerate() {
-        progress(n as f32 / frames.len() as f32);
+        progress(n as f32 / frames.len().max(1) as f32);
         let distance = (f.eye() - center).length().max(0.01);
         let scale = (1.2 * distance / (f.fx.max(1.0) * vs)).clamp(0.02, 1.0);
         let w = ((f.w as f32 * scale).ceil() as usize).max(1);
@@ -320,11 +350,11 @@ fn carve(grid: &Grid, alpha: &[f32], frames: &[Frame], plane: &Plane, cut: f32, 
             }
         });
         let depth: Vec<f32> = zbuf.into_iter().map(|a| f32::from_bits(a.into_inner())).collect();
-        free.par_chunks_mut(plane_size).enumerate().for_each(|(k, slice)| {
+        votes.par_chunks_mut(plane_size).zip(candidate.par_chunks(plane_size)).enumerate().for_each(|(k, (slice, cand))| {
             for j in 0..grid.ny {
                 for i in 0..grid.nx {
-                    let cell = &mut slice[j * grid.nx + i];
-                    if *cell {
+                    let c = j * grid.nx + i;
+                    if !cand[c] {
                         continue;
                     }
                     let p = grid.world(i as f32, j as f32, k as f32);
@@ -340,15 +370,62 @@ fn carve(grid: &Grid, alpha: &[f32], frames: &[Frame], plane: &Plane, cut: f32, 
                         }
                     }
                     if z < nearest - margin {
-                        *cell = true;
+                        slice[c] = slice[c].saturating_add(1);
                     }
                 }
             }
         });
     }
     progress(1.0);
-    free.par_iter_mut().for_each(|f| *f = !*f);
-    free
+    votes
+}
+
+/// Box opening of a voxel set (erosion then dilation by `r` voxels): removes the parts thinner
+/// than 2r + 1 voxels and keeps the big ones as they were.
+fn open_set(grid: &Grid, set: &[bool], r: usize) -> Vec<bool> {
+    let eroded = box_pass(grid, set.to_vec(), r, true);
+    let opened = box_pass(grid, eroded, r, false);
+    opened.into_par_iter().zip(set.par_iter()).map(|(o, &s)| o && s).collect()
+}
+
+/// Separable box erosion (`erode`) or dilation of radius `r` along x, y and z.
+fn box_pass(grid: &Grid, mut field: Vec<bool>, r: usize, erode: bool) -> Vec<bool> {
+    let dims = [grid.nx, grid.ny, grid.nz];
+    let strides = [1, grid.nx, grid.nx * grid.ny];
+    for axis in 0..3 {
+        let len = dims[axis];
+        let stride = strides[axis];
+        // Every line along the axis starts at a voxel whose coordinate on that axis is 0.
+        let starts: Vec<usize> = (0..grid.len())
+            .into_par_iter()
+            .filter(|&n| (n / stride) % len == 0)
+            .collect();
+        let lines: Vec<Vec<bool>> = starts
+            .par_iter()
+            .map(|&s0| {
+                let line: Vec<bool> = (0..len).map(|t| field[s0 + t * stride]).collect();
+                // Running count of `true` in the window [t - r, t + r] (outside counts as false).
+                let mut prefix = vec![0u32; len + 1];
+                for t in 0..len {
+                    prefix[t + 1] = prefix[t] + u32::from(line[t]);
+                }
+                (0..len)
+                    .map(|t| {
+                        let a = t.saturating_sub(r);
+                        let b = (t + r + 1).min(len);
+                        let count = prefix[b] - prefix[a];
+                        if erode { count as usize == 2 * r + 1 } else { count > 0 }
+                    })
+                    .collect()
+            })
+            .collect();
+        for (s0, line) in starts.iter().zip(lines) {
+            for (t, v) in line.into_iter().enumerate() {
+                field[s0 + t * stride] = v;
+            }
+        }
+    }
+    field
 }
 
 /// Carving with the phone's cut-outs: a voxel is empty when at least `background_share` of

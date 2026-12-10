@@ -62,7 +62,7 @@ impl Layout {
 }
 
 /// Depth of the mesh seen from a photo, at reduced size (for occlusion tests).
-struct DepthMap {
+pub(crate) struct DepthMap {
     w: usize,
     h: usize,
     scale: f32,
@@ -70,7 +70,7 @@ struct DepthMap {
 }
 
 impl DepthMap {
-    fn render(mesh: &Mesh, f: &Frame) -> Self {
+    pub(crate) fn render(mesh: &Mesh, f: &Frame) -> Self {
         let scale = (DEPTH_WIDTH as f32 / f.w.max(1) as f32).min(1.0);
         let w = ((f.w as f32 * scale).ceil() as usize).max(1);
         let h = ((f.h as f32 * scale).ceil() as usize).max(1);
@@ -109,7 +109,7 @@ impl DepthMap {
     }
 
     /// Is a surface point at (u, v) (photo pixels) and depth z the first thing the photo sees?
-    fn visible(&self, u: f32, v: f32, z: f32, tolerance: f32) -> bool {
+    pub(crate) fn visible(&self, u: f32, v: f32, z: f32, tolerance: f32) -> bool {
         let (x, y) = ((u * self.scale) as isize, (v * self.scale) as isize);
         if x < 0 || y < 0 || x >= self.w as isize || y >= self.h as isize {
             return false;
@@ -134,6 +134,7 @@ struct Choice {
 pub fn build(
     mesh: &Mesh,
     frames: &[&Frame],
+    shifts: &[[f32; 2]],
     scan_dir: &Path,
     max_atlas: usize,
     progress: &(dyn Fn(f32, &str) + Sync),
@@ -232,6 +233,7 @@ pub fn build(
         let (iw, ih) = (image.width() as f32, image.height() as f32);
         // Intrinsics are for the size written in transforms.json; follow the real image size.
         let sx = iw / f.w.max(1) as f32;
+        let shift = shifts.get(vi).copied().unwrap_or([0.0; 2]);
         let dm = &depth_maps[vi];
         let eye = f.eye();
         let rows: Vec<(usize, &mut [u16])> = acc.chunks_mut(atlas * 4 * layout.cell).enumerate().collect();
@@ -277,7 +279,7 @@ pub fn build(
                             if !dm.visible(u, v, z, tolerance) {
                                 continue;
                             }
-                            let (u, v) = (u * sx, v * sx);
+                            let (u, v) = ((u + shift[0]) * sx, (v + shift[1]) * sx);
                             if u < 0.5 || v < 0.5 || u > iw - 1.5 || v > ih - 1.5 {
                                 continue;
                             }
