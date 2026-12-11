@@ -310,6 +310,10 @@ private fun MeshTab(uiState: ScanUiState, actions: ScanActions) {
 @Composable
 private fun MeshReady(mesh: MeshState.Ready, isSharing: Boolean, scanId: String, actions: ScanActions) {
     var capture by remember { mutableStateOf<(((android.graphics.Bitmap) -> Unit) -> Unit)?>(null) }
+    var recordSpin by remember { mutableStateOf<((File, (Float) -> Unit, (File?) -> Unit) -> Unit)?>(null) }
+    // null: not recording; else progress 0..1.
+    var spinProgress by remember(mesh.glb) { mutableStateOf<Float?>(null) }
+    var spinFailed by remember(mesh.glb) { mutableStateOf(false) }
     val context = LocalContext.current
     val scanDir = remember(scanId) { com.pict2obj.scans.ScanRepository(context).directory(scanId) }
     ObjectPicker(mesh, actions)
@@ -332,6 +336,7 @@ private fun MeshReady(mesh: MeshState.Ready, isSharing: Boolean, scanId: String,
     MeshViewer(
         glb = mesh.glb,
         onCaptureReady = { capture = it },
+        onSpinReady = { recordSpin = it },
         photos = mesh.photos,
         scanDir = scanDir,
         photoMode = mesh.photoMode,
@@ -363,7 +368,37 @@ private fun MeshReady(mesh: MeshState.Ready, isSharing: Boolean, scanId: String,
         }
     }
     Spacer(Modifier.height(8.dp))
-    OutlinedButton(onClick = actions::createMesh, enabled = !isSharing, modifier = Modifier.fillMaxWidth()) {
+    val progress = spinProgress
+    Button(
+        onClick = {
+            val record = recordSpin ?: return@Button
+            spinFailed = false
+            spinProgress = 0f
+            record(
+                actions.spinVideoFile(),
+                { spinProgress = it },
+                { file ->
+                    spinProgress = null
+                    if (file != null) actions.shareVideo(file) else spinFailed = true
+                },
+            )
+        },
+        enabled = !isSharing && recordSpin != null && progress == null,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            if (progress == null) {
+                stringResource(R.string.object_share_video)
+            } else {
+                stringResource(R.string.object_video_progress, (progress * 100).toInt())
+            },
+        )
+    }
+    if (spinFailed) {
+        Text(stringResource(R.string.object_video_failed), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(onClick = actions::createMesh, enabled = !isSharing && progress == null, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(R.string.object_new))
     }
 }
