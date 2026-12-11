@@ -19,7 +19,8 @@ sont celles de la première photo. **Utiliser plutôt celles de chaque photo**, 
 | `sheet.layout` | feuille utilisée : `1` = 10 marqueurs de 32 mm (ids 0-9), `2` = ChArUco pleine page (7 × 10 cases de 26 mm, marqueurs de 19,5 mm, ids 10-44, origine du plateau en (−91, −130) mm, centre gris uni de x ∈ [−65, 65] mm × z ∈ [−78, 78] mm), `0` = aucune |
 | `sheet.frames_with_sheet`, `sheet.world_from_sheet` | nombre de photos où la feuille est vue, placement de la feuille dans le repère monde |
 | `full_resolution_stream` | `"LxH"` du flux pleine résolution, ou `null` |
-| `exposure_locked` | exposition et balance des blancs figées pendant toute la capture (option « Figer l'exposition et les couleurs ») |
+| `exposure_locked` | exposition et balance des blancs figées pendant la capture (anciennes versions seulement ; toujours `false` depuis glb-build-17x, car le blocage faisait bouger la boîte ARCore) |
+| `equalize_colors` | option « Égaliser la luminosité et les couleurs » : la 3D doit égaliser les photos d'après `frames[].camera` (`exposure_time_ns`, `iso`, `wb_gains_rggb`) |
 
 ## Par photo (`frames[]`)
 | Champ | Sens |
@@ -35,7 +36,9 @@ sont celles de la première photo. **Utiliser plutôt celles de chaque photo**, 
 | `sheet_transform_matrix`, `sheet_markers`, `sheet_rms_px` | caméra → repère de la feuille (origine au centre, +Y vers le haut), si la feuille est vue |
 | `arcore_transform_matrix`, `anchor_matrix` | poses ARCore brutes |
 | `timestamp_ns` | horodatage capteur |
-| `camera` | (si caméra partagée) réglages réels de cette photo d'après Camera2 : `focus_distance_diopters` (1/m, 0 = infini ; la focale varie légèrement avec la mise au point), `lens_moving`, `af_state`, `exposure_time_ns`, `iso`, `wb_gains_rggb`, `lens_intrinsic_calibration` [fx, fy, cx, cy, s] (pixels du capteur actif, pas de l'image), `lens_distortion` [k1, k2, k3, p1, p2], `distortion_correction_mode` (0 = aucune, 1 = rapide, 2 = haute qualité) |
+| `camera` | (si caméra partagée) réglages réels de cette photo d'après Camera2 : `focus_distance_diopters` (1/m, 0 = infini ; la focale varie légèrement avec la mise au point), `lens_moving`, `af_state`, `exposure_time_ns`, `iso`, `wb_gains_rggb`, `lens_intrinsic_calibration` [fx, fy, cx, cy, s] (pixels du capteur actif, pas de l'image), `lens_distortion` [k1, k2, k3, p1, p2], `distortion_correction_mode` (0 = aucune, 1 = rapide, 2 = haute qualité), `active_array`, `pre_correction_array`, `crop_region` [gauche, haut, largeur, hauteur] (pixels capteur) |
+| `intrinsics_source` | `camera2` : `fl_x/fl_y/cx/cy` viennent de `lens_intrinsic_calibration` de cette photo, ramenée à l'image (crop centré au format de l'image puis mise à l'échelle) ; `arcore` : valeurs ARCore. La feuille (solvePnP) utilise les mêmes. |
+| `arcore_intrinsics` | [fx, fy, cx, cy] d'ARCore à l'échelle de l'image, pour comparaison (ARCore se trompait de ~7 % sur la focale du S24, glb-build-168) |
 
 ## Feuille A4
 Version 2 (actuelle) : `tools/make_charuco_sheet.py` → `assets/pict2obj_feuille_A4.pdf`, plateau ChArUco pleine page, au moins 4 marqueurs exigés. Version 1 (anciens scans) :

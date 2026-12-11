@@ -313,9 +313,11 @@ class CaptureEngine(
         val base = start.translation
         surface = DirectionCoverage()
         writer = ScanWriter(repository.newScanDirectory(), box, base, highRes.size?.let { "${it.width}x${it.height}" })
-        // Same brightness and colours on every photo: better texture, no visible seams.
-        val locked = wantExposureLock && sharedCamera && highRes.setExposureLocked(true)
-        writer?.exposureLocked = locked
+        // The camera is never locked any more: re-issuing the Camera2 request with AE/AWB lock
+        // disturbed ARCore tracking (the box moved, reported on glb-build-168). Instead the 3D step
+        // equalises brightness and colours from each photo's exposure, ISO and white-balance gains.
+        writer?.exposureLocked = false
+        writer?.equalizeColors = wantExposureLock && sharedCamera
         phase = CapturePhase.Capturing
         _state.update { it.copy(phase = CapturePhase.Capturing) }
     }
@@ -447,7 +449,8 @@ class CaptureEngine(
         try {
             tracker.execute {
                 try {
-                    MarkerSheet.locate(luma, width, height, focal[0], focal[1], principal[0], principal[1])?.let { found ->
+                    val k = sheetIntrinsics(timestamp, null, width, height, ScanWriter.Intrinsics(focal[0], focal[1], principal[0], principal[1])).first
+                    MarkerSheet.locate(luma, width, height, k.fx, k.fy, k.cx, k.cy)?.let { found ->
                         val world = cameraPose.compose(found.cameraToSheet.inverse())
                         liveSheet = smooth(liveSheet?.takeIf { abs(timestamp - liveSheetTimeNs) < SHEET_MAX_AGE_NS }, world)
                         liveSheetTimeNs = timestamp
@@ -813,7 +816,9 @@ class CaptureEngine(
                     val nv21 = full?.nv21 ?: cpuNv21
                     val width = full?.width ?: cpuWidth
                     val height = full?.height ?: cpuHeight
-                    val intrinsics = if (full != null) cpuIntrinsics.scaled(full.width.toFloat() / cpuWidth) else cpuIntrinsics
+                    val arcoreIntrinsics = if (full != null) cpuIntrinsics.scaled(full.width.toFloat() / cpuWidth) else cpuIntrinsics
+                    val cameraMeta = full?.camera ?: if (sharedCamera) highRes.cameraInfo(timestamp) else null
+                    val (intrinsics, fromCamera2) = sheetIntrinsics(timestamp, cameraMeta, width, height, arcoreIntrinsics)
 
                     val report = ImageQuality.analyze(nv21, width, height)
                     val issue = qualityIssue(report, full != null)
@@ -828,7 +833,9 @@ class CaptureEngine(
                             intrinsics, report.sharpness, sector, timestamp,
                             pass = if (shotPass == CapturePass.Overview) "overview" else "close",
                             imageSource = if (full != null) "full_resolution" else "arcore_cpu",
-                            camera = full?.camera ?: if (sharedCamera) highRes.cameraInfo(timestamp) else null,
+                            camera = cameraMeta,
+                            intrinsicsSource = if (fromCamera2) "camera2" else "arcore",
+                            arcoreIntrinsics = arcoreIntrinsics,
                         )
                         (if (full != null) acceptedSharpnessFull else acceptedSharpness) += report.sharpness
                         sector?.let { coverage.markFilled(it) }
@@ -858,6 +865,25 @@ class CaptureEngine(
                 }
             }
         }
+    }
+
+    /**
+     * Intrinsics for a [width] × [height] image taken at [timestampNs]: the lens calibration of
+     * that very frame when the shared camera gives it and it is plausible (within 15 % of ARCore's
+     * focal length), else ARCore's. Second value: true when the Camera2 values were used.
+     */
+    private fun sheetIntrinsics(
+        timestampNs: Long,
+        meta: org.json.JSONObject?,
+        width: Int,
+        height: Int,
+        arcore: ScanWriter.Intrinsics,
+    ): Pair<ScanWriter.Intrinsics, Boolean> {
+        if (!sharedCamera) return arcore to false
+        val k = highRes.intrinsicsFor(meta ?: highRes.cameraInfo(timestampNs), width, height) ?: return arcore to false
+        val plausible = abs(k[0] / arcore.fx - 1f) < 0.15f && abs(k[1] / arcore.fy - 1f) < 0.15f &&
+            k[2] in 0f..width.toFloat() && k[3] in 0f..height.toFloat()
+        return if (plausible) ScanWriter.Intrinsics(k[0], k[1], k[2], k[3]) to true else arcore to false
     }
 
     /** Runs on [saver]. Sharpness threshold adapts to this scene: it is relative to accepted photos. */
