@@ -49,12 +49,14 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params,
     jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jint atlasSize, jfloatArray options,
     jstring glbPath) {
-    // options: [voxels across the object, photo alignment passes, best-photo sharpness (0 = blend)].
-    float opt[3] = {192.f, 0.f, 0.f};
-    if (options) env->GetFloatArrayRegion(options, 0, std::min<jsize>(3, env->GetArrayLength(options)), opt);
+    // options: [voxels across the object, photo alignment passes, best-photo sharpness (0 = blend),
+    // even out brightness and colour between photos (0/1)].
+    float opt[4] = {192.f, 0.f, 0.f, 0.f};
+    if (options) env->GetFloatArrayRegion(options, 0, std::min<jsize>(4, env->GetArrayLength(options)), opt);
     const int resolution = std::max(64, std::min(384, static_cast<int>(opt[0])));
     const int alignPasses = std::max(0, std::min(5, static_cast<int>(opt[1])));
     const float sharpness = std::max(0.f, std::min(50.f, opt[2]));
+    const bool equalize = opt[3] > 0.5f;
     const int count = env->GetArrayLength(pixels);
     std::vector<float> cams(count * 18);
     env->GetFloatArrayRegion(cameras, 0, count * 18, cams.data());
@@ -100,11 +102,13 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     if (texCount > 0) {
         std::vector<float> tc(texCount * 18);
         env->GetFloatArrayRegion(texCameras, 0, texCount * 18, tc.data());
-        // Optional first pass: line up every photo with the others on the mesh (small 2D shift
-        // each), using reduced copies so all of them fit in memory at once.
+        // Optional first passes on reduced copies (so all of them fit in memory at once): even
+        // out brightness and colour between the photos (exposure and white balance drift during
+        // the capture), then line up every photo with the others on the mesh (small 2D shift each).
         std::vector<std::pair<float, float>> shifts(texCount, {0.f, 0.f});
+        std::vector<std::array<float, 3>> gains(texCount, {1.f, 1.f, 1.f});
         std::vector<int> reducedWidth(texCount, 0);
-        if (alignPasses > 0) {
+        if (alignPasses > 0 || equalize) {
             std::vector<gs::View> reduced(texCount);
             for (int v = 0; v < texCount; ++v) {
                 gs::View view;
@@ -112,13 +116,18 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
                 reduced[v] = gs::reduceView(view, 512);
                 reducedWidth[v] = reduced[v].cam.width;
             }
-            shifts = gs::alignViews(mesh, reduced, alignPasses, 0);
+            if (equalize) {
+                gains = gs::colorGains(mesh, reduced, 0);
+                for (int v = 0; v < texCount; ++v) gs::applyGains(reduced[v], gains[v]);
+            }
+            if (alignPasses > 0) shifts = gs::alignViews(mesh, reduced, alignPasses, 0);
         }
         gs::Texturer texturer(mesh, atlasSize, 0, sharpness);
         int used = 0;
         for (int v = 0; v < texCount; ++v) {
             gs::View view;
             if (!loadTextureView(env, texImages, texMasks, tc, v, view)) continue;
+            if (equalize && v < static_cast<int>(gains.size())) gs::applyGains(view, gains[v]);
             if (reducedWidth[v] > 0 && v < static_cast<int>(shifts.size())) {
                 const float k = static_cast<float>(view.cam.width) / reducedWidth[v];
                 view.cam.A[2] += shifts[v].first * k;

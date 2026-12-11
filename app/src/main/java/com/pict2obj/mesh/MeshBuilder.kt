@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import com.pict2obj.recon.SplatCamera
+import com.pict2obj.scans.DebugReport
 import com.pict2obj.scans.ScanFrame
 import com.pict2obj.scans.ScanMetadata
 import com.pict2obj.settings.TextureQuality
@@ -28,6 +29,7 @@ class MeshBuilder {
         options: NativeMesh.MeshOptions = DEFAULT_OPTIONS,
     ): File = withContext(Dispatchers.Default) {
         val meta = ScanMetadata.read(scanDir)
+        DebugReport.event(scanDir, "3D object: equalize colours ${meta.equalizeColors}")
         val studio = requireNotNull(StudioViews.readOrNull(scanDir)) { "Cut-out views missing" }
         val framesByIndex = meta.frames.associateBy { it.index }
         val dir = StudioViews.directory(scanDir)
@@ -61,7 +63,7 @@ class MeshBuilder {
         try {
             val vertices = NativeMesh.build(
                 pixels, cameras, closeUps, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1],
-                texture.atlasSize, options, files.glb,
+                texture.atlasSize, options.copy(equalizeColors = meta.equalizeColors), files.glb,
             )
             check(vertices > 0) { "Mesh is empty" }
         } finally {

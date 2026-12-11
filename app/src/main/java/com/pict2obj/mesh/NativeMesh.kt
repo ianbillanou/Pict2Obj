@@ -11,9 +11,15 @@ object NativeMesh {
 
     /**
      * [resolution]: voxels across the object; [alignPasses]: photo alignment passes before the
-     * texture (0 = none); [sharpness]: 0 blends the photos, > 0 favours the best photo per triangle.
+     * texture (0 = none); [sharpness]: 0 blends the photos, > 0 favours the best photo per triangle;
+     * [equalizeColors]: evens out brightness and colour between the photos before painting.
      */
-    data class MeshOptions(val resolution: Int, val alignPasses: Int, val sharpness: Float)
+    data class MeshOptions(
+        val resolution: Int,
+        val alignPasses: Int,
+        val sharpness: Float,
+        val equalizeColors: Boolean = false,
+    )
 
     /** A full-size cut-out view (JPEG + PNG mask) used for the photo texture. */
     class TextureView(val image: File, val mask: File, val camera: SplatCamera)
@@ -45,7 +51,12 @@ object NativeMesh {
             textureViews.map { it.mask.path }.toTypedArray(),
             pack(textureViews.map { it.camera }),
             atlasSize,
-            floatArrayOf(options.resolution.toFloat(), options.alignPasses.toFloat(), options.sharpness),
+            floatArrayOf(
+                options.resolution.toFloat(),
+                options.alignPasses.toFloat(),
+                options.sharpness,
+                if (options.equalizeColors) 1f else 0f,
+            ),
             glb.path,
         )
     }

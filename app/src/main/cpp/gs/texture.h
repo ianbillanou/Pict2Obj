@@ -2,6 +2,7 @@
 // image (no unwrapping needed), filled from the cut-out views that see it best.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -23,6 +24,14 @@ struct TexturedMesh {
 // surface. [views] can be reduced copies: shifts are in their pixels. Empty or degenerate input
 // gives zero shifts.
 std::vector<std::pair<float, float>> alignViews(const Mesh& mesh, const std::vector<View>& views, int iterations, int threads);
+
+// Per-view RGB gains that even out brightness and colour between the photos on the mesh surface
+// (exposure and white balance drifting during the capture). Per channel their geometric mean is 1
+// and each stays within [0.5, 2]; a view sharing too little with the others gets 1.
+std::vector<std::array<float, 3>> colorGains(const Mesh& mesh, const std::vector<View>& views, int threads);
+
+// Multiplies a view's colours by [gain], clamped to 0..255.
+void applyGains(View& view, const std::array<float, 3>& gain);
 
 // Box-filtered copy of a view at most [maxSide] pixels wide, with its camera scaled to match.
 View reduceView(const View& v, int maxSide);
