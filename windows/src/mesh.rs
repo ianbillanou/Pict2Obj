@@ -74,6 +74,8 @@ pub struct MeshOptions {
     pub target_triangles: usize,
     /// Everything closer than this to the support plane is removed (metres).
     pub cut_above_plane: f32,
+    /// Shape « avec creux »: hollows of the silhouette shape measured on the photos.
+    pub hollows: Option<crate::mvs::Params>,
 }
 
 pub struct Solid {
@@ -150,11 +152,19 @@ pub fn build_shape(
         // Empty as soon as 20 % of the photos see background there (the phone used 15 %).
         carve_with_masks(&grid, &mut solid, &scan.frames, &scan.masks, 3, 0.2);
     }
+    let mut hollowed = None;
+    if let (true, None, Some(params)) = (silhouettes, gaussians, options.hollows) {
+        let before = solid.par_iter().filter(|&&s| s).count();
+        let stats = crate::mvs::carve_hollows(&grid, &mut solid, &scan.frames, &scan.masks, &scan.dir, params, &|f, label| {
+            progress(0.1 + 0.5 * f, label)
+        });
+        let share = if before > 0 { stats.carved as f32 / before as f32 } else { 0.0 };
+        hollowed = Some((share, false));
+    }
     let alpha = gaussians.map(|g| {
         progress(0.15, "Champ d'occupation du splat");
         occupancy(&grid, g)
     });
-    let mut hollowed = None;
     if let Some(alpha) = &alpha {
         progress(0.25, "Découpe de l'espace vide par les photos");
         let report = |f: f32| progress(0.25 + 0.35 * f, "Découpe de l'espace vide par les photos");

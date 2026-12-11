@@ -33,6 +33,12 @@ La progression s'affiche dans le terminal, puis le rapport.
 Pour que le calcul continue après la déconnexion SSH :
     nohup ./Pict2Obj-PC --cli scan.zip maximum > calcul.log 2>&1 &
 
+Feuilles à marqueurs à imprimer (A4 et A3)
+------------------------------------------
+Bouton « Feuilles à imprimer… » dans la fenêtre, ou :
+    ./Pict2Obj-PC --feuilles dossier
+Imprimer à 100 % (taille réelle), sans « ajuster à la page ».
+
 Carte graphique
 ---------------
 La forme « Silhouettes » (par défaut) n'en a pas besoin : seul le processeur travaille.

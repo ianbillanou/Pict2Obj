@@ -7,9 +7,11 @@ mod align;
 mod cache;
 mod glb;
 mod mesh;
+mod mvs;
 mod pipeline;
 mod poses;
 mod scan;
+mod sheets;
 mod sift;
 mod splat;
 mod texture;
@@ -44,6 +46,15 @@ fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    // The printable marker sheets (A4 and A3), into a folder (current folder by default).
+    if args.get(1).map(String::as_str) == Some("--feuilles") {
+        let dir = args.get(2).map_or_else(|| PathBuf::from("."), PathBuf::from);
+        for p in sheets::save(&dir)? {
+            println!("{}", p.display());
+        }
+        println!("À imprimer à 100 % (taille réelle, sans « ajuster à la page »).");
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("--cli") {
         let zip = PathBuf::from(args.get(2).ok_or_else(|| anyhow::anyhow!("usage : --cli scan.zip [préréglage] [itérations]"))?);
         let preset = match args.get(3).map(|s| s.to_lowercase()).as_deref() {
@@ -69,9 +80,12 @@ fn main() -> anyhow::Result<()> {
             Some("les-deux") => settings.make_splat = true,
             _ => {}
         }
-        // Optional 7th argument: "precise" for the splat-based shape.
-        if args.get(7).map(String::as_str) == Some("precise") {
-            settings.fast_shape = false;
+        // Optional 7th argument: "precise" for the splat-based shape, "creux" for the silhouette
+        // shape with the hollows measured on the photos.
+        match args.get(7).map(String::as_str) {
+            Some("precise") => settings.fast_shape = false,
+            Some("creux") => settings.hollows = true,
+            _ => {}
         }
         // Further optional arguments: "tout" (recompute everything), texture=N, triangles=N, grille=N.
         let mut recompute_all = false;
