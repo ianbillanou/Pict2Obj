@@ -34,6 +34,9 @@ struct MeshParams {
     // Optional: carve the hull where the splat's surface shows free space in front of it
     // (hollows and concave parts a silhouette cannot see). Null = plain visual hull.
     const SurfacePoints* surface = nullptr;
+    // Hollows: carve the hull where multi-view depth (photos a few degrees apart) shows a surface
+    // behind it. Off = plain visual hull.
+    bool multiView = false;
 };
 
 // Reads the opaque Gaussians of a splat .ply (Brush / 3DGS layout). Empty on failure.

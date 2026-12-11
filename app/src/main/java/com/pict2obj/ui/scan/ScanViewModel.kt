@@ -12,6 +12,7 @@ import com.pict2obj.R
 import com.pict2obj.mesh.MeshBuilder
 import com.pict2obj.mesh.MeshLibrary
 import com.pict2obj.settings.MeshGrid
+import com.pict2obj.settings.MeshShape
 import com.pict2obj.settings.ReconSettings
 import com.pict2obj.settings.TexturePainting
 import com.pict2obj.settings.TextureQuality
@@ -151,11 +152,13 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                 val painting = ReconSettings.painting(app)
                 val grid = ReconSettings.grid(app)
                 val align = ReconSettings.alignPhotos(app)
-                DebugReport.event(scanDir, "3D object: texture $texture, painting $painting, grid $grid, align $align")
+                val shape = ReconSettings.shape(app)
+                DebugReport.event(scanDir, "3D object: texture $texture, painting $painting, grid $grid, align $align, shape $shape")
                 val options = NativeMesh.MeshOptions(
                     resolution = grid.resolution,
                     alignPasses = if (align) ALIGN_PASSES else 0,
                     sharpness = painting.sharpness,
+                    hollows = shape == MeshShape.Hollows,
                 )
                 // Each run is saved as a new object: earlier ones are kept.
                 val dir = withContext(Dispatchers.IO) { library.newDirectory() }
@@ -165,7 +168,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                     withContext(Dispatchers.IO) {
                         library.writeInfo(
                             dir,
-                            settings = settingsLabel(texture, painting, grid, align),
+                            settings = settingsLabel(texture, painting, grid, align, shape),
                             imported = false,
                             studioStamp = MeshLibrary.studioStamp(StudioViews.indexFile(scanDir)),
                         )
@@ -244,6 +247,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
         painting: TexturePainting,
         grid: MeshGrid,
         align: Boolean,
+        shape: MeshShape,
     ): String {
         val app = getApplication<Application>()
         val parts = listOf(
@@ -266,7 +270,8 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                     TexturePainting.BestPhoto -> R.string.object_painting_best
                 },
             ),
-        ) + if (align) emptyList() else listOf(app.getString(R.string.object_no_align))
+        ) + (if (shape == MeshShape.Hollows) listOf(app.getString(R.string.object_shape_hollows)) else emptyList()) +
+            (if (align) emptyList() else listOf(app.getString(R.string.object_no_align)))
         return parts.joinToString(", ")
     }
 

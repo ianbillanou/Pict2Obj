@@ -38,11 +38,12 @@ import androidx.compose.ui.unit.dp
 import com.pict2obj.R
 import com.pict2obj.capture.CaptureSettings
 import com.pict2obj.settings.MeshGrid
+import com.pict2obj.settings.MeshShape
 import com.pict2obj.settings.ReconSettings
 import com.pict2obj.settings.TextureQuality
 import com.pict2obj.settings.TexturePainting
 
-/** App settings: capture resolution, 3D object (texture, alignment, painting, grid). Saved as soon as changed. */
+/** App settings: capture resolution, 3D object (texture, alignment, painting, grid, shape). Saved as soon as changed. */
 @Composable
 fun SettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -53,6 +54,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     var align by remember { mutableStateOf(ReconSettings.alignPhotos(context)) }
     var painting by remember { mutableStateOf(ReconSettings.painting(context)) }
     var grid by remember { mutableStateOf(ReconSettings.grid(context)) }
+    var shape by remember { mutableStateOf(ReconSettings.shape(context)) }
 
     SettingsContent(
         highRes = highRes,
@@ -70,14 +72,16 @@ fun SettingsScreen(onBack: () -> Unit) {
             texture = it
             ReconSettings.setTextureQuality(context, it)
         },
-        object3d = Object3dSettings(align, painting, grid),
+        object3d = Object3dSettings(align, painting, grid, shape),
         onObject3d = {
             align = it.align
             painting = it.painting
             grid = it.grid
+            shape = it.shape
             ReconSettings.setAlignPhotos(context, it.align)
             ReconSettings.setPainting(context, it.painting)
             ReconSettings.setGrid(context, it.grid)
+            ReconSettings.setShape(context, it.shape)
         },
         onBack = onBack,
     )
@@ -162,6 +166,17 @@ private fun SettingsContent(
                 selected = object3d.grid.ordinal,
                 onSelect = { onObject3d(object3d.copy(grid = MeshGrid.entries[it])) },
             )
+            Choices(
+                title = stringResource(R.string.settings_shape),
+                options = MeshShape.entries.map { value ->
+                    when (value) {
+                        MeshShape.Silhouettes -> Choice(R.string.settings_shape_silhouettes, R.string.settings_shape_silhouettes_hint)
+                        MeshShape.Hollows -> Choice(R.string.settings_shape_hollows, R.string.settings_shape_hollows_hint)
+                    }
+                },
+                selected = object3d.shape.ordinal,
+                onSelect = { onObject3d(object3d.copy(shape = MeshShape.entries[it])) },
+            )
             Hint(stringResource(R.string.settings_texture_note))
 
             Spacer(Modifier.height(24.dp))
@@ -174,6 +189,7 @@ private data class Object3dSettings(
     val align: Boolean,
     val painting: TexturePainting,
     val grid: MeshGrid,
+    val shape: MeshShape,
 )
 
 private data class Choice(@StringRes val label: Int, @StringRes val hint: Int)

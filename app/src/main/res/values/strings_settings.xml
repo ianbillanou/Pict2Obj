@@ -25,6 +25,11 @@
     <string name="settings_grid_fine">Fine</string>
     <string name="settings_grid_fine_hint">Plus de détails de relief. Environ 2× plus long, fichier environ 1,5× plus lourd.</string>
     <string name="settings_grid_very_fine">Très fine</string>
+    <string name="settings_shape">Forme</string>
+    <string name="settings_shape_silhouettes">Actuelle</string>
+    <string name="settings_shape_silhouettes_hint">D\'après les contours de l\'objet sur les photos. Fiable, mais les creux (bol, intérieur d\'une boîte) sont bouchés.</string>
+    <string name="settings_shape_hollows">Avec creux</string>
+    <string name="settings_shape_hollows_hint">Mesure aussi la profondeur entre photos voisines pour creuser les vrais creux de plus d\'1 cm. Environ 2 min de plus. Pour un bon résultat : des photos qui plongent dans le creux, bien éclairé.</string>
     <string name="settings_grid_very_fine_hint">Encore plus de relief. Environ 3× plus long. À combiner avec la texture Haute.</string>
     <string name="settings_texture_note">Ces réglages s\'appliquent au prochain « Créer l\'objet 3D » ou « Refaire l\'objet 3D ». Le détourage n\'est pas à refaire.</string>
 </resources>

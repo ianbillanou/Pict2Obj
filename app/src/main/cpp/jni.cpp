@@ -53,9 +53,10 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jint atlasSize, jfloatArray options,
     jstring glbPath, jstring photosPath) {
     // options: [voxels across the object, photo alignment passes, best-photo sharpness (0 = blend),
-    // even out brightness and colour between photos (0/1), preference for the most detailed photo].
-    float opt[5] = {192.f, 0.f, 0.f, 0.f, 0.f};
-    if (options) env->GetFloatArrayRegion(options, 0, std::min<jsize>(5, env->GetArrayLength(options)), opt);
+    // even out brightness and colour between photos (0/1), preference for the most detailed photo,
+    // hollows from multi-view depth (0/1)].
+    float opt[6] = {192.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+    if (options) env->GetFloatArrayRegion(options, 0, std::min<jsize>(6, env->GetArrayLength(options)), opt);
     const int resolution = std::max(64, std::min(384, static_cast<int>(opt[0])));
     const int alignPasses = std::max(0, std::min(5, static_cast<int>(opt[1])));
     const float sharpness = std::max(0.f, std::min(50.f, opt[2]));
@@ -95,6 +96,7 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     mp.floorY = p[4];
     mp.resolution = resolution;
     mp.autoAgreement = true;  // tolerant hull: agreement chosen per scan from the silhouette errors
+    mp.multiView = opt[5] > 0.5f;
     gs::Mesh mesh = gs::buildMesh(views, mp, 0);
     views.clear();
     views.shrink_to_fit();
