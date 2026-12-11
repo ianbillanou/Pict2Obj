@@ -33,6 +33,8 @@ class ScanWriter(
 
     /** Exposure and white balance were frozen for the whole capture. */
     @Volatile var exposureLocked = false
+    /** Asks the 3D step to equalise brightness/colours across photos (frames[].camera exposure, ISO, WB gains). */
+    @Volatile var equalizeColors = false
 
     val frameCount: Int get() = frames.length()
     val sheetFrameCount: Int get() = records.count { it.sheet != null }
@@ -55,6 +57,9 @@ class ScanWriter(
         imageSource: String,
         /** Camera2 capture result of this frame (focus distance, exposure, lens distortion), if known. */
         camera: JSONObject? = null,
+        /** "camera2" (lens calibration of this frame) or "arcore". */
+        intrinsicsSource: String = "arcore",
+        arcoreIntrinsics: Intrinsics? = null,
     ) {
         val name = "frame_%03d.jpg".format(frames.length())
         File(imagesDir, name).outputStream().use { out ->
@@ -78,6 +83,12 @@ class ScanWriter(
                 .put("capture_pass", pass)
                 .put("image_source", imageSource)
                 .apply { if (camera != null) put("camera", camera) }
+                .put("intrinsics_source", intrinsicsSource)
+                .apply {
+                    arcoreIntrinsics?.let { k ->
+                        put("arcore_intrinsics", JSONArray(listOf(k.fx, k.fy, k.cx, k.cy).map(Float::toDouble)))
+                    }
+                }
                 .apply {
                     if (sheet != null) {
                         put("sheet_transform_matrix", rowMajor(sheet.cameraToSheet))
@@ -184,6 +195,7 @@ class ScanWriter(
                     .put("version", 4)
                     .put("full_resolution_stream", fullResolutionStream ?: JSONObject.NULL)
                     .put("exposure_locked", exposureLocked)
+                    .put("equalize_colors", equalizeColors)
                     .put("frames_note", "w/h/fl/cx/cy are per frame: full-resolution and ARCore (1080p) photos can be mixed; capture_pass = overview (whole object in frame) or close (detail, object may be cut by the image border)")
                     .put("poses", "transform_matrix: from the printed marker sheet when pose_source = sheet, else ARCore pose relative to the object anchor (frame of the anchor at capture start); arcore_transform_matrix = raw ARCore pose; sheet_transform_matrix = camera in the sheet frame (origin sheet centre, +Y up)")
                     .put("sheet", sheetInfo)
