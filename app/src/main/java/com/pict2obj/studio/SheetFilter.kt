@@ -174,7 +174,11 @@ object SheetFilter {
         // View pixels per photo pixel, then view pixels per metre at depth t: focal × scale / t.
         val scale = kotlin.math.sqrt(abs(v[0] * v[4] - v[1] * v[3])).let { if (it > 1e-9f) 1f / it else 0f }
         val pixelsPerMetre = frame.fx * scale
-        val reach = if (layout == 2) PAPER_REACH_V2 else PAPER_REACH_V1
+        val reach = when (layout) {
+            3 -> PAPER_REACH_V2 * A3_SCALE
+            2 -> PAPER_REACH_V2
+            else -> PAPER_REACH_V1
+        }
         for (i in 0 until count) {
             if (!sheet[i] || !isNear[i] || depth[i] <= 0f) continue
             val c = cls[i].toInt()
@@ -228,12 +232,16 @@ object SheetFilter {
         return b * b - c > 0f
     }
 
-    private fun classify(layout: Int, x: Float, z: Float): Int {
+    private fun classify(layout: Int, sx: Float, sz: Float): Int {
+        // Layout 3 (A3) is the A4 ChArUco design scaled by √2: classify in A4 units.
+        val unit = if (layout == 3) A3_SCALE else 1f
+        val x = sx / unit
+        val z = sz / unit
         val ax = abs(x)
         val az = abs(z)
         if (ax > HALF_WIDTH + OUTER_MARGIN || az > HALF_LENGTH + OUTER_MARGIN) return OFF
         if (ax > HALF_WIDTH - EDGE_BAND || az > HALF_LENGTH - EDGE_BAND) return ANY
-        return if (layout == 2) classifyV2(x, z, ax, az) else classifyV1(x, z, ax, az)
+        return if (layout >= 2) classifyV2(x, z, ax, az) else classifyV1(x, z, ax, az)
     }
 
     private fun classifyV1(x: Float, z: Float, ax: Float, az: Float): Int {
@@ -286,6 +294,7 @@ object SheetFilter {
     }
 
     private const val MIN_SAMPLES = 200
+    private const val A3_SCALE = 1.4142135f // must match MarkerSheet.A3_SCALE (√2)
 
     // Bright paper around dark ink: at least this share of the paper's brightness, within this
     // distance on the sheet (a bit over half a square or marker), covering this share of the area.
