@@ -86,12 +86,14 @@ class MeshRenderer(
         }
         projection?.release()
         projection = null
-        if (photos != null && scanDir != null && textureId != 0 && mesh.uvs != null) {
+        val photoData = photos
+        val photoDir = scanDir
+        if (photoData != null && photoDir != null && textureId != 0 && mesh.uvs != null) {
             // Photo mode is optional: if the device refuses its shaders, the texture view remains.
             runCatching {
                 photoProgram = GlUtil.createProgram(PHOTO_VERTEX, PHOTO_FRAGMENT)
                 projection = PhotoProjection(
-                    photos, scanDir, radius, target,
+                    photoData, photoDir, radius, target,
                     queueEvent = { r -> queueEvent?.invoke(r) },
                     requestRender = { requestRender?.invoke() },
                 ).also { it.onSurfaceCreated(buffers[0], mesh.vertexCount, buffers[2], if (mesh.indices != null) mesh.indexCount else 0) }
