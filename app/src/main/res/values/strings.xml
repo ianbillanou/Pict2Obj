@@ -15,6 +15,7 @@
     <string name="home_preparing">Préparation…</string>
     <string name="home_share_chooser">Envoyer le scan</string>
     <string name="home_import">Importer un scan (zip, par exemple complété sur PC)</string>
+    <string name="import_target_label">Importer dans Pict2Obj</string>
     <string name="home_importing">Import en cours…</string>
     <string name="home_import_added">Scan %1$s importé.</string>
     <string name="home_import_updated">Scan %1$s mis à jour.</string>
