@@ -27,6 +27,7 @@
     <string name="scan_mesh_button">Créer l\'objet 3D</string>
     <string name="scan_mesh_building">Fabrication de l\'objet 3D…</string>
     <string name="scan_mesh_failed">La fabrication de l\'objet 3D a échoué.</string>
+    <string name="scan_mesh_failed_detail">Erreur exacte (aussi écrite dans le rapport du scan) : %1$s</string>
     <string name="scan_share_image">Partager l\'image</string>
     <string name="scan_share_glb">Partager le fichier .glb</string>
     <string name="scan_tab_photos">Photos 360°</string>

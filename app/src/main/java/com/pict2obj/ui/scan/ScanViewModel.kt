@@ -185,7 +185,8 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                 // Throwable: a native-library problem must not close the app.
                 Log.e(TAG, "Mesh failed", e)
                 DebugReport.error(scanDir, "3D object: failed", e)
-                _uiState.update { it.copy(mesh = MeshState.Failed) }
+                val detail = "${e.javaClass.simpleName}: ${e.message.orEmpty()}".take(MAX_ERROR_CHARS)
+                _uiState.update { it.copy(mesh = MeshState.Failed(detail)) }
             }
         }
     }
@@ -369,5 +370,6 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
         private const val TAG = "ScanViewModel"
         private const val ALIGN_PASSES = 3
         private const val PREVIEW_SIZE = 512
+        private const val MAX_ERROR_CHARS = 300
     }
 }
