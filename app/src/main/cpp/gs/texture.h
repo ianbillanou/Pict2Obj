@@ -41,6 +41,9 @@ public:
     // [sharpness] 0: blend the photos facing each texel; > 0: soft choice of the single best photo
     // per triangle (frontal and detailed), larger = sharper choice.
     Texturer(const Mesh& mesh, int maxAtlas, int threads, float sharpness = 0.f);
+    // Best-photo mode: how much a photo that shows a spot with more pixels is preferred
+    // (0 = only how frontal it is).
+    void setDetailWeight(float w) { detail_ = w > 0.f && w < 20.f ? w : 0.f; }
     // Accumulates one view (rgb + alpha at the camera's size).
     void addView(const View& view);
     TexturedMesh finish();
@@ -49,6 +52,7 @@ private:
     const Mesh& mesh_;
     int threads_;
     float sharpness_;
+    float detail_ = 0.f;
     int cell_ = 8;
     int cellsPerRow_ = 1;
     int atlas_ = 8;
@@ -59,6 +63,9 @@ private:
     // Corner i (0..2) of triangle t in atlas pixels.
     void corner(size_t t, int i, float& x, float& y) const;
 };
+
+// Horizontal centre (x, z) that writeTexturedGlb moves to the origin.
+void glbOrigin(const TexturedMesh& mesh, float& cx, float& cz);
 
 // Binary glTF with one JPEG texture, recentred so the object stands on y = 0 at the origin.
 bool writeTexturedGlb(const TexturedMesh& mesh, float floorY, const std::vector<uint8_t>& jpeg, const std::string& path);

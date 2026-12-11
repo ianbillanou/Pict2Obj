@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -31,34 +33,46 @@ fun MeshViewer(
     glb: File,
     onCaptureReady: (((Bitmap) -> Unit) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
+    photos: File? = null,
+    scanDir: File? = null,
+    photoMode: Boolean = false,
 ) {
-    val mesh by produceState<GlbMesh?>(null, glb) {
-        value = withContext(Dispatchers.IO) { runCatching { GlbMesh.read(glb) }.getOrNull() }
+    val loadedPair by produceState<Pair<GlbMesh, PhotoViews?>?>(null, glb, photos) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { GlbMesh.read(glb) }.getOrNull()?.let { it to photos?.let(PhotoViews::read) }
+        }
     }
+    val mesh = loadedPair?.first
     Box(modifier = modifier.background(Color.White)) {
         val loaded = mesh
         if (loaded == null) {
             CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
             return@Box
         }
-        val renderer = remember(loaded) { MeshRenderer(loaded) }
+        val renderer = remember(loaded) { MeshRenderer(loaded, loadedPair?.second, scanDir) }
+        DisposableEffect(renderer) { onDispose { renderer.release() } }
+        renderer.photoMode = photoMode
         val mainHandler = remember { Handler(Looper.getMainLooper()) }
-        AndroidView(
-            factory = { context ->
-                GLSurfaceView(context).apply {
-                    setEGLContextClientVersion(3)
-                    setRenderer(renderer)
-                    renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                    renderer.requestRender = ::requestRender
-                    onCaptureReady { deliver ->
-                        renderer.capture { bitmap -> mainHandler.post { deliver(bitmap) } }
-                        requestRender()
+        // A new object needs a new GL surface (the renderer is fixed when the view is made).
+        key(renderer) {
+            AndroidView(
+                factory = { context ->
+                    GLSurfaceView(context).apply {
+                        setEGLContextClientVersion(3)
+                        setRenderer(renderer)
+                        renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                        renderer.requestRender = ::requestRender
+                        renderer.queueEvent = ::queueEvent
+                        onCaptureReady { deliver ->
+                            renderer.capture { bitmap -> mainHandler.post { deliver(bitmap) } }
+                            requestRender()
+                        }
                     }
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-            update = { it.requestRender() },
-        )
+                },
+                modifier = Modifier.fillMaxSize(),
+                update = { it.requestRender() },
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()

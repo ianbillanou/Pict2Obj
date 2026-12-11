@@ -8,9 +8,13 @@ import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.pict2obj.R
 import com.pict2obj.mesh.MeshBuilder
-import com.pict2obj.mesh.MeshFiles
+import com.pict2obj.mesh.MeshLibrary
+import com.pict2obj.settings.MeshGrid
 import com.pict2obj.settings.ReconSettings
+import com.pict2obj.settings.TexturePainting
+import com.pict2obj.settings.TextureQuality
 import com.pict2obj.mesh.NativeMesh
 import com.pict2obj.scans.DebugReport
 import com.pict2obj.scans.ScanRepository
@@ -22,6 +26,7 @@ import com.pict2obj.studio.nearest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +48,9 @@ interface ScanActions {
     fun process()
     fun processSimplified()
     fun createMesh()
+    fun selectObject(id: String)
+    fun deleteObject(id: String)
+    fun setPhotoMode(enabled: Boolean)
     fun shareMeshFile()
     fun shareImage(image: Bitmap)
     fun shareOne(frame: SpinFrame)
@@ -52,7 +60,9 @@ interface ScanActions {
 class ScanViewModel(application: Application, private val scanId: String) : AndroidViewModel(application), ScanActions {
     private val repository = ScanRepository(application)
     private val scanDir = repository.directory(scanId)
-    private val meshFiles = MeshFiles.of(scanDir)
+    private val library = MeshLibrary(scanDir)
+    /** Photo mode chosen by the user (used when the object allows it). */
+    private var wantPhotoMode = true
     private var meshJob: Job? = null
     private var processing: Job? = null
 
@@ -64,9 +74,11 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
 
     init {
         viewModelScope.launch {
-            if (withContext(Dispatchers.IO) { meshFiles.exists }) {
-                _uiState.update { it.copy(mesh = MeshState.Ready(meshFiles.glb), tab = ScanTab.Mesh) }
+            val ready = withContext(Dispatchers.IO) {
+                runCatching { library.syncCurrent() }.onFailure { Log.w(TAG, "Saved objects unreadable", it) }
+                readyState()
             }
+            if (ready != null) _uiState.update { it.copy(mesh = ready, tab = ScanTab.Mesh) }
         }
         viewModelScope.launch {
             val existing = withContext(Dispatchers.IO) { StudioViews.readOrNull(scanDir) }
@@ -86,10 +98,8 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
 
     private fun startCutout(simplified: Boolean) {
         if (processing?.isActive == true || meshJob?.isActive == true) return
-        meshFiles.delete()
-        _uiState.update {
-            it.copy(mesh = MeshState.None, tab = ScanTab.Photos)
-        }
+        // Saved 3D objects are kept; their photo mode no longer matches the new cut-out views.
+        _uiState.update { it.copy(tab = ScanTab.Photos) }
         processing = viewModelScope.launch {
             val processor = CutoutProcessor(getApplication())
             try {
@@ -106,6 +116,7 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                     setStudio(StudioState.Failed(StudioError.NothingFound))
                 } else {
                     showViews(views)
+                    refreshMesh()
                     selectTab(ScanTab.Mesh)
                 }
             } catch (e: CancellationException) {
@@ -143,9 +154,25 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                     alignPasses = if (align) ALIGN_PASSES else 0,
                     sharpness = painting.sharpness,
                 )
-                val glb = MeshBuilder().build(scanDir, texture, options)
-                DebugReport.event(scanDir, "3D object: done in ${System.currentTimeMillis() - started} ms, ${glb.length() / 1024} KB")
-                _uiState.update { it.copy(mesh = MeshState.Ready(glb)) }
+                // Each run is saved as a new object: earlier ones are kept.
+                val dir = withContext(Dispatchers.IO) { library.newDirectory() }
+                try {
+                    val glb = MeshBuilder().build(scanDir, dir, texture, options)
+                    DebugReport.event(scanDir, "3D object: done in ${System.currentTimeMillis() - started} ms, ${glb.length() / 1024} KB")
+                    withContext(Dispatchers.IO) {
+                        library.writeInfo(
+                            dir,
+                            settings = settingsLabel(texture, painting, grid, align),
+                            imported = false,
+                            studioStamp = MeshLibrary.studioStamp(StudioViews.indexFile(scanDir)),
+                        )
+                        library.list().firstOrNull { it.directory == dir }?.let(library::select)
+                    }
+                } catch (e: Throwable) {
+                    withContext(Dispatchers.IO + NonCancellable) { dir.deleteRecursively() }
+                    throw e
+                }
+                refreshMesh()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -155,6 +182,89 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
                 _uiState.update { it.copy(mesh = MeshState.Failed) }
             }
         }
+    }
+
+    override fun selectObject(id: String) {
+        if (meshJob?.isActive == true) return
+        meshJob = viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                library.list().firstOrNull { it.id == id }?.let { runCatching { library.select(it) } }
+            }
+            refreshMesh()
+        }
+    }
+
+    override fun deleteObject(id: String) {
+        if (meshJob?.isActive == true) return
+        meshJob = viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                library.list().firstOrNull { it.id == id }?.let { runCatching { library.delete(it) } }
+            }
+            DebugReport.event(scanDir, "3D object: deleted $id")
+            refreshMesh()
+        }
+    }
+
+    override fun setPhotoMode(enabled: Boolean) {
+        wantPhotoMode = enabled
+        _uiState.update { state ->
+            val mesh = state.mesh as? MeshState.Ready ?: return@update state
+            state.copy(mesh = mesh.copy(photoMode = enabled && mesh.photos != null))
+        }
+    }
+
+    private suspend fun refreshMesh() {
+        val ready = withContext(Dispatchers.IO) { readyState() }
+        _uiState.update { it.copy(mesh = ready ?: MeshState.None) }
+    }
+
+    /** The saved objects and the selected one, or null when there is none. IO thread. */
+    private fun readyState(): MeshState.Ready? {
+        val entries = library.list()
+        val selected = entries.firstOrNull { it.id == library.selectedId() } ?: entries.firstOrNull() ?: return null
+        if (!library.current.isFile) runCatching { library.select(selected) }
+        val stamp = MeshLibrary.studioStamp(StudioViews.indexFile(scanDir))
+        val hasPhotos = selected.photos.isFile
+        val usable = hasPhotos && selected.studioStamp != null && selected.studioStamp == stamp
+        return MeshState.Ready(
+            glb = selected.glb,
+            photos = selected.photos.takeIf { usable },
+            objects = entries.map { MeshObjectUi(it.id, it.createdMs, it.settings, it.imported) },
+            selectedId = selected.id,
+            photoMode = usable && wantPhotoMode,
+            photosOutdated = hasPhotos && !usable,
+        )
+    }
+
+    private fun settingsLabel(
+        texture: TextureQuality,
+        painting: TexturePainting,
+        grid: MeshGrid,
+        align: Boolean,
+    ): String {
+        val app = getApplication<Application>()
+        val parts = listOf(
+            app.getString(
+                when (texture) {
+                    TextureQuality.Standard -> R.string.object_texture_standard
+                    TextureQuality.High -> R.string.object_texture_high
+                },
+            ),
+            app.getString(
+                when (grid) {
+                    MeshGrid.Normal -> R.string.object_grid_normal
+                    MeshGrid.Fine -> R.string.object_grid_fine
+                    MeshGrid.VeryFine -> R.string.object_grid_very_fine
+                },
+            ),
+            app.getString(
+                when (painting) {
+                    TexturePainting.Blend -> R.string.object_painting_blend
+                    TexturePainting.BestPhoto -> R.string.object_painting_best
+                },
+            ),
+        ) + if (align) emptyList() else listOf(app.getString(R.string.object_no_align))
+        return parts.joinToString(", ")
     }
 
     override fun shareMeshFile() {

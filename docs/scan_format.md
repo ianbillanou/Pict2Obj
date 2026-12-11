@@ -62,7 +62,22 @@ L'appli Windows `Pict2Obj-PC.exe` (dossier `windows/`) lit le zip d'un scan et �
 | `pc/rapport.txt` | résumé lisible du calcul |
 
 ### Import sur le téléphone
-Il faut `transforms.json` et au moins une photo. `mesh/` et `model/` du zip remplacent ceux du téléphone (un ancien
-`model.pgs` disparaît). Un scan déjà présent (même nom de dossier) est mis à jour sans doublon. Un zip sans dossier
+Il faut `transforms.json` et au moins une photo. `model/` du zip remplace celui du téléphone (un ancien
+`model.pgs` disparaît). Un `mesh/objet.glb` du zip devient un objet de plus dans la liste des objets 3D du scan (voir
+plus bas), sans effacer ceux du téléphone ; s'il est identique à un objet déjà enregistré, aucun doublon n'est créé. Un scan déjà présent (même nom de dossier) est mis à jour sans doublon. Un zip sans dossier
 racine est accepté, avec un nom tiré du fichier sans le suffixe `_PC`. Les textures sont réduites à 4096 px au chargement,
 les coefficients SH au-delà du degré 1 sont ignorés.
+
+## Objets 3D enregistrés (téléphone)
+Chaque calcul « Objet 3D » ajoute un objet au lieu de remplacer le précédent :
+
+| Chemin | Contenu |
+|---|---|
+| `mesh/objects/obj_<ms>/objet.glb` | l'objet (même format que `mesh/objet.glb`) |
+| `mesh/objects/obj_<ms>/info.json` | `created_ms`, `settings` (réglages en clair), `imported`, `studio_stamp` (identifie le détourage utilisé) |
+| `mesh/objects/obj_<ms>/photos.json` | rendu photo de la visionneuse : par vue détourée (`studio/view_NNN.jpg` + masque), caméra dans le repère du GLB (`R`, `t`, `A` : pixel = A·(x/z, y/z, 1) avec (x, y, z) = R·p + t, axes OpenCV), `gain` RVB d'égalisation, `eye` (centre de la caméra) |
+| `mesh/selected.json` | objet affiché (`id`) et taille/date de la copie `mesh/objet.glb` |
+| `mesh/objet.glb` | copie de l'objet affiché : c'est lui que lisent le mode AR, le zip partagé et l'appli PC |
+
+`mesh/objects/` n'est pas mis dans le zip partagé (seul l'objet affiché l'est). Le rendu photo n'est proposé que si
+`studio_stamp` correspond encore au détourage (refaire le détourage le désactive pour les objets plus anciens).

@@ -27,10 +27,30 @@
     <string name="scan_mesh_button">Créer l\'objet 3D</string>
     <string name="scan_mesh_building">Fabrication de l\'objet 3D…</string>
     <string name="scan_mesh_failed">La fabrication de l\'objet 3D a échoué.</string>
-    <string name="scan_mesh_redo">Refaire l\'objet 3D</string>
     <string name="scan_share_image">Partager l\'image</string>
     <string name="scan_share_glb">Partager le fichier .glb</string>
     <string name="scan_tab_photos">Photos 360°</string>
     <string name="scan_model_hint">Glisse un doigt pour tourner, pince avec deux doigts pour zoomer.</string>
     <string name="scan_model_share_chooser">Envoyer l\'objet 3D</string>
+    <!-- Saved 3D objects (several per scan) and the viewer's photo mode -->
+    <string name="object_new">Créer un nouvel objet 3D (les précédents sont gardés)</string>
+    <string name="object_title">Objet %1$d · %2$s</string>
+    <string name="object_imported">Importé (appli PC ou ancienne version)</string>
+    <string name="object_delete">Supprimer</string>
+    <string name="object_cancel">Annuler</string>
+    <string name="object_delete_title">Supprimer cet objet 3D ?</string>
+    <string name="object_delete_text">Seul cet objet est supprimé. Les photos du scan et les autres objets sont gardés.</string>
+    <string name="object_back_to_saved">Revenir aux objets</string>
+    <string name="object_mode_photo">Rendu photo</string>
+    <string name="object_mode_texture">Texture (fichier .glb)</string>
+    <string name="object_mode_photo_hint">Rendu photo : les vraies photos les plus proches de ton point de vue sont projetées sur l\'objet. Ce rendu reste dans l\'appli (et dans « Partager l\'image ») ; le fichier .glb contient la texture.</string>
+    <string name="object_mode_photo_outdated">Le détourage a été refait après cet objet : le rendu photo n\'est plus disponible pour lui. Crée un nouvel objet pour l\'avoir.</string>
+    <string name="object_texture_standard">texture standard</string>
+    <string name="object_texture_high">texture haute</string>
+    <string name="object_grid_normal">grille normale</string>
+    <string name="object_grid_fine">grille fine</string>
+    <string name="object_grid_very_fine">grille très fine</string>
+    <string name="object_painting_blend">mélange</string>
+    <string name="object_painting_best">meilleure photo</string>
+    <string name="object_no_align">sans recalage</string>
 </resources>

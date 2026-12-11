@@ -65,6 +65,9 @@ data class StudioViews(
 
         fun directory(scanDir: File) = File(scanDir, "studio")
 
+        /** The views index (views.json): rewritten each time the cut-out is redone. */
+        fun indexFile(scanDir: File) = File(directory(scanDir), INDEX_FILE)
+
         fun readOrNull(scanDir: File): StudioViews? {
             val file = File(directory(scanDir), INDEX_FILE)
             if (!file.exists()) return null

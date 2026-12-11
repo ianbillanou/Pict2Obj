@@ -9,7 +9,9 @@ import java.util.zip.ZipInputStream
  * Imports a scan zip into the scans folder: one shared from this phone, or the same zip completed
  * by the Pict2Obj PC app (mesh/objet.glb, model/model.ply + info.json, pc/reconstruction.json,
  * see docs/scan_format.md). A scan that already exists (same folder name) is updated in place:
- * the 3D folders the zip brings replace the phone's ones, every other file is overwritten.
+ * model/ is replaced if the zip brings one, every other file is overwritten. The phone's saved 3D
+ * objects (mesh/objects/) are kept: a mesh/objet.glb from the zip is added to them when the scan
+ * is next opened (see MeshLibrary.syncCurrent).
  * Pure JVM code so it can be tested off the device.
  */
 class ScanImporter(private val root: File) {
@@ -113,6 +115,6 @@ class ScanImporter(private val root: File) {
         const val TRANSFORMS = "transforms.json"
         const val PC_MARKER = "pc/reconstruction.json"
         /** Folders that hold a reconstruction: replaced as a whole when the zip brings them. */
-        val REPLACED_DIRS = listOf("mesh", "model")
+        val REPLACED_DIRS = listOf("model")
     }
 }

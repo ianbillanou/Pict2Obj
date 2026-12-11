@@ -349,7 +349,12 @@ void Texturer::addView(const View& v) {
                 const int cdy = std::min(depthSize - 1, static_cast<int>(cw * depthScale));
                 if (cz > depth[cdy * depthSize + cdx] + 0.004f + 0.01f * cz) continue;
                 if (sampleAlpha(v, cu, cw) < kMinAlpha) continue;
-                const float score = 6.f * std::log(centreFacing);  // centreFacing >= kMinFacing > 0
+                float score = 6.f * std::log(centreFacing);  // centreFacing >= kMinFacing > 0
+                if (detail_ > 0.f && cz > 1e-4f) {
+                    // Also favour the photo that shows this spot with the most pixels.
+                    const float f = std::sqrt(std::fabs(v.cam.A[0] * v.cam.A[4] - v.cam.A[1] * v.cam.A[3]));
+                    if (f > 0.f) score += detail_ * std::log(f / cz);
+                }
                 if (!std::isfinite(score)) continue;
                 float& best = bestScore_[t];
                 if (score > best) {
@@ -521,16 +526,24 @@ bool loadView(const std::string& imagePath, const std::string& maskPath, View& v
     return true;
 }
 
+void glbOrigin(const TexturedMesh& m, float& cx, float& cz) {
+    cx = cz = 0.f;
+    const size_t nv = m.position.size();
+    if (nv == 0) return;
+    double sx = 0, sz = 0;
+    for (const auto& p : m.position) {
+        sx += p.x;
+        sz += p.z;
+    }
+    cx = static_cast<float>(sx / nv);
+    cz = static_cast<float>(sz / nv);
+}
+
 bool writeTexturedGlb(const TexturedMesh& m, float floorY, const std::vector<uint8_t>& jpeg, const std::string& path) {
     const size_t nv = m.position.size();
     if (nv == 0 || jpeg.empty()) return false;
-    float cx = 0, cz = 0;
-    for (const auto& p : m.position) {
-        cx += p.x;
-        cz += p.z;
-    }
-    cx /= nv;
-    cz /= nv;
+    float cx, cz;
+    glbOrigin(m, cx, cz);
     std::vector<float> pos(nv * 3);
     float mn[3] = {1e9f, 1e9f, 1e9f}, mx[3] = {-1e9f, -1e9f, -1e9f};
     for (size_t i = 0; i < nv; ++i) {
