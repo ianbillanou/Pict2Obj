@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.pict2obj.R
 import com.pict2obj.capture.CaptureSettings
+import com.pict2obj.capture.SheetFormat
 import com.pict2obj.settings.MeshGrid
 import com.pict2obj.settings.MeshShape
 import com.pict2obj.settings.ReconSettings
@@ -50,6 +51,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     var highRes by remember { mutableStateOf(CaptureSettings.highResolution(context)) }
     var lockExposure by remember { mutableStateOf(CaptureSettings.lockExposure(context)) }
+    var sheetFormat by remember { mutableStateOf(CaptureSettings.sheetFormat(context)) }
     var texture by remember { mutableStateOf(ReconSettings.textureQuality(context)) }
     var align by remember { mutableStateOf(ReconSettings.alignPhotos(context)) }
     var painting by remember { mutableStateOf(ReconSettings.painting(context)) }
@@ -66,6 +68,11 @@ fun SettingsScreen(onBack: () -> Unit) {
         onLockExposure = {
             lockExposure = it
             CaptureSettings.setLockExposure(context, it)
+        },
+        sheetFormat = sheetFormat,
+        onSheetFormat = {
+            sheetFormat = it
+            CaptureSettings.setSheetFormat(context, it)
         },
         texture = texture,
         onTexture = {
@@ -93,6 +100,8 @@ private fun SettingsContent(
     onHighRes: (Boolean) -> Unit,
     lockExposure: Boolean,
     onLockExposure: (Boolean) -> Unit,
+    sheetFormat: SheetFormat,
+    onSheetFormat: (SheetFormat) -> Unit,
     texture: TextureQuality,
     onTexture: (TextureQuality) -> Unit,
     object3d: Object3dSettings,
@@ -122,6 +131,17 @@ private fun SettingsContent(
                 hint = stringResource(if (highRes) R.string.settings_lock_exposure_hint else R.string.settings_lock_exposure_needs_high_res),
                 checked = lockExposure,
                 onChange = onLockExposure,
+            )
+            Choices(
+                title = stringResource(R.string.settings_sheet_format),
+                options = SheetFormat.entries.map { format ->
+                    when (format) {
+                        SheetFormat.A4 -> Choice(R.string.settings_sheet_a4, R.string.settings_sheet_a4_hint)
+                        SheetFormat.A3 -> Choice(R.string.settings_sheet_a3, R.string.settings_sheet_a3_hint)
+                    }
+                },
+                selected = sheetFormat.ordinal,
+                onSelect = { onSheetFormat(SheetFormat.entries[it]) },
             )
 
             HorizontalDivider()

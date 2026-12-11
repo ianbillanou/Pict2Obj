@@ -16,7 +16,9 @@ sont celles de la première photo. **Utiliser plutôt celles de chaque photo**, 
 | `box.width` / `depth` / `height` / `yaw_deg` | pavé : dimensions et rotation autour de Y. Dôme : width = depth = 2 × radius, height = radius |
 | `box.radius` | dôme seulement : rayon de la demi-sphère, centrée sur `base_center` |
 | `sheet.used` | les poses viennent de la feuille à marqueurs (voir `pose_source`) |
-| `sheet.layout` | feuille utilisée : `1` = 10 marqueurs de 32 mm (ids 0-9), `2` = ChArUco pleine page (7 × 10 cases de 26 mm, marqueurs de 19,5 mm, ids 10-44, origine du plateau en (−91, −130) mm, centre gris uni de x ∈ [−65, 65] mm × z ∈ [−78, 78] mm), `0` = aucune |
+| `sheet.layout` | feuille utilisée : `1` = 10 marqueurs de 32 mm (ids 0-9), `2` = ChArUco pleine page (7 × 10 cases de 26 mm, marqueurs de 19,5 mm, ids 10-44, origine du plateau en (−91, −130) mm, centre gris uni de x ∈ [−65, 65] mm × z ∈ [−78, 78] mm), `3` = la même ChArUco en **A3** (tout × √2 : cases de 36,77 mm, marqueurs de 27,58 mm, ids 50-84 du dictionnaire DICT_4X4_100, origine du plateau en (−128,7, −183,8) mm, centre gris x ∈ [−91,9, 91,9] × z ∈ [−110,3, 110,3] mm), `0` = aucune |
+| `sheet.format` | papier de la feuille réellement vue sur les photos : `"A4"`, `"A3"` ou `null` (aucune) ; `sheet.paper_size_m` = [largeur, hauteur] en mètres |
+| `sheet.format_selected_in_settings` | format choisi dans les Paramètres au moment du scan (`"A4"` ou `"A3"`) ; la détection reconnaît les deux feuilles toute seule, c'est `sheet.format` qui fait foi |
 | `sheet.frames_with_sheet`, `sheet.world_from_sheet` | nombre de photos où la feuille est vue, placement de la feuille dans le repère monde |
 | `full_resolution_stream` | `"LxH"` du flux pleine résolution, ou `null` |
 | `exposure_locked` | exposition et balance des blancs figées pendant la capture (anciennes versions seulement ; toujours `false` depuis glb-build-17x, car le blocage faisait bouger la boîte ARCore) |
@@ -32,7 +34,7 @@ sont celles de la première photo. **Utiliser plutôt celles de chaque photo**, 
 | `fl_x`, `fl_y`, `cx`, `cy`, `w`, `h` | intrinsèques propres à cette photo |
 | `sharpness` | variance du laplacien (comparable seulement entre photos de même `image_source`) |
 | `sector` | zone du tour d'ensemble (−1 pour les photos de près) |
-| `sheet_layout`, `sheet_corners` | feuille vue sur cette photo (1 ou 2) et, pour la v2, nombre de coins d'échiquier utilisés |
+| `sheet_layout`, `sheet_corners` | feuille vue sur cette photo (1, 2 ou 3) et, pour les ChArUco, nombre de coins d'échiquier utilisés. Seules les photos de la feuille majoritaire du scan servent aux poses |
 | `sheet_transform_matrix`, `sheet_markers`, `sheet_rms_px` | caméra → repère de la feuille (origine au centre, +Y vers le haut), si la feuille est vue |
 | `arcore_transform_matrix`, `anchor_matrix` | poses ARCore brutes |
 | `timestamp_ns` | horodatage capteur |
@@ -41,8 +43,8 @@ sont celles de la première photo. **Utiliser plutôt celles de chaque photo**, 
 | `intrinsics_source` | `camera2` : `fl_x/fl_y/cx/cy` viennent de `lens_intrinsic_calibration` de cette photo, ramenée à l'image (crop centré au format de l'image puis mise à l'échelle) ; `arcore` : valeurs ARCore. La feuille (solvePnP) utilise les mêmes. |
 | `arcore_intrinsics` | [fx, fy, cx, cy] d'ARCore à l'échelle de l'image, pour comparaison (ARCore se trompait de ~7 % sur la focale du S24, glb-build-168) |
 
-## Feuille A4
-Version 2 (actuelle) : `tools/make_charuco_sheet.py` → `assets/pict2obj_feuille_A4.pdf`, plateau ChArUco pleine page, au moins 4 marqueurs exigés. Version 1 (anciens scans) :
+## Feuilles A4 et A3
+Version 2 (actuelle) : `python3 tools/make_charuco_sheet.py DOSSIER A4|A3` → `app/src/main/assets/pict2obj_feuille_A4.pdf` et `pict2obj_feuille_A3.pdf` (+ `layout.json`), plateau ChArUco pleine page, au moins 4 marqueurs exigés. L'A3 est l'A4 agrandie de √2 avec d'autres identifiants de marqueurs : le format se reconnaît sur la photo. Détection : DICT_4X4_100 (ses 50 premiers marqueurs = DICT_4X4_50). Version 1 (anciens scans) :
 `assets/pict2obj_feuille_A4.pdf`, générée par `tools/make_marker_sheet.py` : 10 marqueurs ArUco 4×4 (ids 0 à 9) de 32 mm en périphérie,
 un centre gris neutre et une règle de 4 cm pour vérifier l'impression à 100 %.
 

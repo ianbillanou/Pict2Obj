@@ -35,6 +35,8 @@ class ScanWriter(
     @Volatile var exposureLocked = false
     /** Asks the 3D step to equalise brightness/colours across photos (frames[].camera exposure, ISO, WB gains). */
     @Volatile var equalizeColors = false
+    /** Sheet format chosen in Settings ("A4" or "A3"); the one actually seen is sheet.format. */
+    @Volatile var selectedSheetFormat = "A4"
 
     val frameCount: Int get() = frames.length()
     val sheetFrameCount: Int get() = records.count { it.sheet != null }
@@ -101,7 +103,7 @@ class ScanWriter(
                         put("sheet_markers", sheet.markerCount)
                         put("sheet_rms_px", sheet.rmsErrorPx)
                         put("sheet_layout", sheet.layout)
-                        if (sheet.layout == 2) put("sheet_corners", sheet.cornerCount)
+                        if (sheet.layout >= 2) put("sheet_corners", sheet.cornerCount)
                     }
                 },
         )
@@ -120,7 +122,10 @@ class ScanWriter(
      * consistent neighbours exist it keeps its ARCore pose, flagged so the reconstruction drops it.
      */
     private fun assignPoses(): JSONObject {
-        val sheetRecords = records.filter { it.sheet != null }
+        // One printed sheet per scan: the layout seen most often (A4 and A3 differ in scale, so a
+        // stray sighting of another sheet must not be mixed in).
+        val layout = records.mapNotNull { it.sheet?.layout }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: 0
+        val sheetRecords = records.filter { it.sheet?.layout == layout }
         val useSheet = sheetRecords.size >= MIN_SHEET_FRAMES
         val worldFromSheet = if (useSheet) {
             averagePose(sheetRecords.take(SHEET_ANCHOR_FRAMES).map { it.arcore.compose(it.sheet!!.cameraToSheet.inverse()) })
@@ -129,7 +134,7 @@ class ScanWriter(
         }
         records.forEachIndexed { i, record ->
             val frame = frames.getJSONObject(i)
-            val sheet = record.sheet
+            val sheet = record.sheet?.takeIf { it.layout == layout }
             if (worldFromSheet != null && sheet != null) {
                 frame.put("transform_matrix", rowMajor(worldFromSheet.compose(sheet.cameraToSheet)))
                 frame.put("pose_source", "sheet")
@@ -149,8 +154,11 @@ class ScanWriter(
         return JSONObject()
             .put("used", useSheet)
             .put("frames_with_sheet", sheetRecords.size)
-            // Which printed sheet was used (1 = 10 markers, 2 = full-page ChArUco, grey centre).
-            .put("layout", sheetRecords.groupingBy { it.sheet!!.layout }.eachCount().maxByOrNull { it.value }?.key ?: 0)
+            // Which printed sheet was used (1 = 10 markers A4, 2 = ChArUco A4, 3 = ChArUco A3).
+            .put("layout", layout)
+            .put("format", if (layout == 0) JSONObject.NULL else if (layout == 3) "A3" else "A4")
+            .put("paper_size_m", if (layout == 0) JSONObject.NULL else if (layout == 3) JSONArray(listOf(0.297, 0.420)) else JSONArray(listOf(0.210, 0.297)))
+            .put("format_selected_in_settings", selectedSheetFormat)
             .apply { worldFromSheet?.let { put("world_from_sheet", rowMajor(it)) } }
     }
 

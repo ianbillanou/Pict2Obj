@@ -74,7 +74,7 @@ data class ScanMetadata(
                 FloatArray(16) { k -> rows.getJSONArray(k / 4).getDouble(k % 4).toFloat() }
             }
             // Scans made before the second sheet carry no layout: they used the first one.
-            val sheetLayout = sheetJson?.optInt("layout", 1)?.takeIf { it == 1 || it == 2 } ?: 1
+            val sheetLayout = sheetJson?.optInt("layout", 1)?.takeIf { it in 1..3 } ?: 1
             // Absent in older scans: harmless there (gains stay near 1 when the exposure was fixed).
             val equalizeColors = root.getJSONObject("pict2obj").optBoolean("equalize_colors", true)
             val framesJson = root.getJSONArray("frames")
@@ -99,7 +99,7 @@ data class ScanMetadata(
                 )
             }.filter { it.image.exists() }
             return ScanMetadata(box, FloatArray(3) { base.getDouble(it).toFloat() }, frames, worldFromSheet, sheetLayout, equalizeColors,
-                precisePoses = sheetLayout == 2 && frames.isNotEmpty() && camera2Frames * 5 >= frames.size * 4,
+                precisePoses = sheetLayout >= 2 && frames.isNotEmpty() && camera2Frames * 5 >= frames.size * 4,
             )
         }
     }

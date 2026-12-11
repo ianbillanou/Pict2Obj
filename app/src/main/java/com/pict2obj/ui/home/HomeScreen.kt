@@ -54,6 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pict2obj.R
+import com.pict2obj.capture.CaptureSettings
 import com.pict2obj.scans.ScanImporter
 import com.pict2obj.scans.ScanSummary
 import java.io.File
@@ -90,8 +91,12 @@ fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, onOpenSettin
         uri?.let(viewModel::importScan)
     }
 
+    // Read on each visit: Settings replaces this screen, so a new choice shows on return.
+    val sheetFormat = remember { CaptureSettings.sheetFormat(context).name }
+
     HomeContent(
         uiState = uiState,
+        sheetFormat = sheetFormat,
         onImport = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*")) },
         onNewScan = onNewScan,
         onOpenSheet = viewModel::openMarkerSheet,
@@ -106,6 +111,7 @@ fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, onOpenSettin
 @Composable
 private fun HomeContent(
     uiState: HomeUiState,
+    sheetFormat: String,
     onNewScan: () -> Unit,
     onOpenSheet: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -134,7 +140,7 @@ private fun HomeContent(
                 Text(stringResource(R.string.home_new_scan), style = MaterialTheme.typography.titleMedium)
             }
             TextButton(onClick = onOpenSheet, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.home_marker_sheet))
+                Text(stringResource(R.string.home_marker_sheet, sheetFormat))
             }
             TextButton(onClick = onImport, enabled = !uiState.importing, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(if (uiState.importing) R.string.home_importing else R.string.home_import))
@@ -250,5 +256,5 @@ private fun openPdf(context: Context, file: File) {
         setDataAndType(uri, "application/pdf")
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(view, context.getString(R.string.home_marker_sheet)))
+    context.startActivity(Intent.createChooser(view, context.getString(R.string.home_marker_sheet_title)))
 }

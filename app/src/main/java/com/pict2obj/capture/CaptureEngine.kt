@@ -107,6 +107,8 @@ class CaptureEngine(
     context: Context,
     private val wantHighResolution: Boolean,
     private val wantExposureLock: Boolean = true,
+    /** Sheet format chosen in Settings, recorded in the scan (detection recognises both). */
+    private val sheetFormat: SheetFormat = SheetFormat.A4,
 ) : GLSurfaceView.Renderer {
     private val _state = MutableStateFlow(CaptureEngineState())
     val state: StateFlow<CaptureEngineState> = _state.asStateFlow()
@@ -318,6 +320,7 @@ class CaptureEngine(
         // equalises brightness and colours from each photo's exposure, ISO and white-balance gains.
         writer?.exposureLocked = false
         writer?.equalizeColors = wantExposureLock && sharedCamera
+        writer?.selectedSheetFormat = sheetFormat.name
         phase = CapturePhase.Capturing
         _state.update { it.copy(phase = CapturePhase.Capturing) }
     }

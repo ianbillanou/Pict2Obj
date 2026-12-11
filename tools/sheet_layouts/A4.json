@@ -1,0 +1,42 @@
+{
+ "version": 2,
+ "format": "A4",
+ "layout": 2,
+ "scale_from_a4": 1.0,
+ "dictionary": "DICT_4X4_50",
+ "squares": [
+  7,
+  10
+ ],
+ "square_m": 0.026,
+ "marker_m": 0.0195,
+ "first_id": 10,
+ "board_origin_in_sheet_m": [
+  -0.091,
+  -0.13
+ ],
+ "grey_centre_m": [
+  [
+   -0.065,
+   -0.078
+  ],
+  [
+   0.065,
+   0.078
+  ]
+ ],
+ "usable_corner_ids": [
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  48,
+  49,
+  50,
+  51,
+  52,
+  53
+ ]
+}

@@ -27,19 +27,22 @@ data class SheetPose(
     val cameraToSheet: Pose,
     val markerCount: Int,
     val rmsErrorPx: Double,
-    /** 1 = original sheet (10 markers), 2 = full-page ChArUco sheet with a grey centre. */
+    /** 1 = original sheet (10 markers), 2 = full-page ChArUco sheet A4, 3 = the same sheet in A3. */
     val layout: Int = 1,
-    /** Chessboard corners used (v2 sheet only). */
+    /** Chessboard corners used (ChArUco sheets only). */
     val cornerCount: Int = 0,
 )
 
 /**
- * Printed A4 marker sheets, both DICT_4X4_50. Sheet frame: origin at the page centre, X towards
+ * Printed marker sheets. Markers are searched with DICT_4X4_100, whose first 50 markers are
+ * DICT_4X4_50 (same error correction), so all sheets are found in one pass. Sheet frame: origin at the page centre, X towards
  * the page's right edge, Z towards its bottom edge, Y out of the page.
  * - v1 (tools/make_marker_sheet.py): 10 markers of 32 mm (ids 0..9) around the border.
  * - v2 (tools/make_charuco_sheet.py, assets/pict2obj_feuille_A4.pdf): full-page ChArUco board,
  *   7 × 10 squares of 26 mm, markers of 19.5 mm (ids 10..44), plain grey centre (5 × 6 squares).
  *   Needs at least 4 markers; uses marker corners plus the chessboard corners around them.
+ * - v2 A3 (layout 3, assets/pict2obj_feuille_A3.pdf): the A4 v2 design scaled by √2 (squares of
+ *   36.8 mm), markers ids 50..84 of DICT_4X4_100, so the format is told by the markers alone.
  */
 object MarkerSheet {
     private const val TAG = "MarkerSheet"
@@ -50,14 +53,16 @@ object MarkerSheet {
     private const val MIN_MARKERS = 2
     private const val MIN_MARKERS_V2 = 4
 
-    // v2 ChArUco sheet; must match tools/make_charuco_sheet.py.
+    // v2 ChArUco sheets; must match tools/make_charuco_sheet.py (A3 = A4 design × √2).
     private const val V2_SQUARES_X = 7
     private const val V2_SQUARES_Y = 10
-    private const val V2_SQUARE_M = 0.026f
-    private const val V2_MARKER_M = 0.0195f
+    private const val V2_MARKERS = V2_SQUARES_X * V2_SQUARES_Y / 2
+    private const val V2_SQUARE_M = 0.026
+    private const val V2_MARKER_M = 0.0195
     private const val V2_FIRST_ID = 10
-    private const val V2_ORIGIN_X = -V2_SQUARES_X * V2_SQUARE_M / 2.0
-    private const val V2_ORIGIN_Z = -V2_SQUARES_Y * V2_SQUARE_M / 2.0
+    private const val A3_FIRST_ID = 50
+    /** A3 / A4 length ratio of the printed sheet. */
+    val A3_SCALE = sqrt(2.0)
     private val V2_GREY_COLS = 1..5
     private val V2_GREY_ROWS = 2..7
     private const val MAX_RMS_PX = 3.0
@@ -69,29 +74,45 @@ object MarkerSheet {
     private val ready: Boolean by lazy {
         OpenCVLoader.initLocal().also { if (!it) Log.e(TAG, "OpenCV failed to load") }
     }
-    private val dictionary by lazy { Objdetect.getPredefinedDictionary(Objdetect.DICT_4X4_50) }
+    private val dictionary by lazy { Objdetect.getPredefinedDictionary(Objdetect.DICT_4X4_100) }
     private val detector by lazy { ArucoDetector(dictionary) }
 
-    private class V2(val board: CharucoBoard, val detector: CharucoDetector, val markerCorners: Map<Int, List<Point3>>, val chessCorners: List<Point3>, val usable: Set<Int>)
+    private class Charuco(
+        val layout: Int,
+        val firstId: Int,
+        val detector: CharucoDetector,
+        val markerCorners: Map<Int, List<Point3>>,
+        val chessCorners: List<Point3>,
+        val usable: Set<Int>,
+    ) {
+        fun owns(id: Int) = id >= firstId && id < firstId + V2_MARKERS
+    }
 
-    private val v2 by lazy {
-        val count = V2_SQUARES_X * V2_SQUARES_Y / 2
-        val ids = MatOfInt(*IntArray(count) { V2_FIRST_ID + it })
-        val board = CharucoBoard(Size(V2_SQUARES_X.toDouble(), V2_SQUARES_Y.toDouble()), V2_SQUARE_M, V2_MARKER_M, dictionary, ids)
+    private val a4 by lazy { charuco(layout = 2, firstId = V2_FIRST_ID, scale = 1.0) }
+    private val a3 by lazy { charuco(layout = 3, firstId = A3_FIRST_ID, scale = A3_SCALE) }
+
+    private fun charuco(layout: Int, firstId: Int, scale: Double): Charuco {
+        val ids = MatOfInt(*IntArray(V2_MARKERS) { firstId + it })
+        val square = V2_SQUARE_M * scale
+        val board = CharucoBoard(
+            Size(V2_SQUARES_X.toDouble(), V2_SQUARES_Y.toDouble()),
+            square.toFloat(), (V2_MARKER_M * scale).toFloat(), dictionary, ids,
+        )
         val boardIds = board.ids.toArray()
         // Board coordinates: origin at the top-left corner, x right, y down the page (= sheet Z).
-        val markers = board.objPoints.mapIndexed { k, m -> boardIds[k] to m.toArray().map(::toSheet) }.toMap()
-        val chess = board.chessboardCorners.toArray().map(::toSheet)
+        val originX = -V2_SQUARES_X * square / 2
+        val originZ = -V2_SQUARES_Y * square / 2
+        val toSheet = { p: Point3 -> Point3(p.x + originX, 0.0, p.y + originZ) }
+        val markers = board.objPoints.mapIndexed { k, m -> boardIds[k] to m.toArray().map(toSheet) }.toMap()
+        val chess = board.chessboardCorners.toArray().map(toSheet)
         val usable = chess.indices.filter { id ->
             val c = id % (V2_SQUARES_X - 1) + 1
             val r = id / (V2_SQUARES_X - 1) + 1
             // A corner is a sharp X only if the four squares around it are printed (not grey).
             listOf(c - 1, c).all { cc -> listOf(r - 1, r).all { rr -> !(cc in V2_GREY_COLS && rr in V2_GREY_ROWS) } }
         }.toSet()
-        V2(board, CharucoDetector(board), markers, chess, usable)
+        return Charuco(layout, firstId, CharucoDetector(board), markers, chess, usable)
     }
-
-    private fun toSheet(p: Point3) = Point3(p.x + V2_ORIGIN_X, 0.0, p.y + V2_ORIGIN_Z)
 
     /** Runs on the saving thread. [luma] is the Y plane (width × height) of the photo. */
     @Synchronized
@@ -110,12 +131,19 @@ object MarkerSheet {
             val imagePoints = ArrayList<Point>()
             val detected = (0 until ids.rows()).map { ids.get(it, 0)[0].toInt() }
             val v1Count = detected.count { it in MARKER_CENTERS_M.indices }
-            val v2Count = detected.count { it >= V2_FIRST_ID && it < V2_FIRST_ID + V2_SQUARES_X * V2_SQUARES_Y / 2 }
-            val layout = if (v2Count >= v1Count && v2Count > 0) 2 else 1
+            val a4Count = detected.count { a4.owns(it) }
+            val a3Count = detected.count { a3.owns(it) }
+            // The sheet with most markers seen; a stray look-alike from another sheet is ignored.
+            val board = when {
+                a3Count > 0 && a3Count >= a4Count && a3Count >= v1Count -> a3
+                a4Count > 0 && a4Count >= v1Count -> a4
+                else -> null
+            }
+            val layout = board?.layout ?: 1
             var cornerCount = 0
             for (k in detected.indices) {
                 val id = detected[k]
-                val obj = if (layout == 1) { if (id in MARKER_CENTERS_M.indices) markerCorners(id) else null } else v2.markerCorners[id]
+                val obj = if (board == null) { if (id in MARKER_CENTERS_M.indices) markerCorners(id) else null } else board.markerCorners[id]
                 if (obj == null) continue
                 objectPoints += obj
                 val c = corners[k]
@@ -125,17 +153,17 @@ object MarkerSheet {
                 }
             }
             val markerCount = objectPoints.size / 4
-            if (markerCount < (if (layout == 2) MIN_MARKERS_V2 else MIN_MARKERS)) return null
-            if (layout == 2) {
+            if (markerCount < (if (board != null) MIN_MARKERS_V2 else MIN_MARKERS)) return null
+            if (board != null) {
                 val charucoCorners = Mat()
                 val charucoIds = Mat()
                 try {
-                    v2.detector.detectBoard(small, charucoCorners, charucoIds, corners, ids)
+                    board.detector.detectBoard(small, charucoCorners, charucoIds, corners, ids)
                     for (k in 0 until charucoIds.rows()) {
                         val id = charucoIds.get(k, 0)[0].toInt()
-                        if (id !in v2.usable) continue
+                        if (id !in board.usable) continue
                         val p = charucoCorners.get(k, 0)
-                        objectPoints += v2.chessCorners[id]
+                        objectPoints += board.chessCorners[id]
                         imagePoints += Point(p[0] / scale, p[1] / scale)
                         cornerCount++
                     }
@@ -173,7 +201,7 @@ object MarkerSheet {
                 val dy = p[i].y - imagePoints[i].y
                 dx * dx + dy * dy
             } / imagePoints.size)
-            val rmsLimit = (if (layout == 2) MAX_RMS_PX_V2 else MAX_RMS_PX) * max(1.0, width / 1920.0)
+            val rmsLimit = (if (board != null) MAX_RMS_PX_V2 else MAX_RMS_PX) * max(1.0, width / 1920.0)
             if (rms > rmsLimit) return null
 
             val r = Mat()
