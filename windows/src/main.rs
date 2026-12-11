@@ -103,10 +103,18 @@ fn main() -> anyhow::Result<()> {
     }
     // A zip dropped on the .exe icon (or passed by "Ouvrir avec") is preselected.
     let zip = args.get(1).map(PathBuf::from).filter(|p| p.is_file());
-    ui::run(zip).map_err(|e| {
-        anyhow::anyhow!(
-            "{e:#}\nLa fenêtre n'a pas pu s'ouvrir (bureau à distance sans accélération graphique ?). \
-             Le calcul marche aussi sans fenêtre : Pict2Obj-PC --cli scan.zip [rapide|normal|fin|maximum]"
-        )
-    })
+    // A missing system library (Linux: libxkbcommon-x11 and the like) panics inside the window
+    // toolkit: turn that into the same clear message as any other failure to open the window.
+    let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ui::run(zip)))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("la fenêtre s'est arrêtée au démarrage")));
+    opened.map_err(|e| anyhow::anyhow!("{e:#}\n{WINDOW_HELP}"))
 }
+
+#[cfg(target_os = "linux")]
+const WINDOW_HELP: &str = "La fenêtre n'a pas pu s'ouvrir. Si un message plus haut dit qu'une bibliothèque manque \
+(par exemple libxkbcommon-x11.so), l'installer :\n  sudo apt install libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 mesa-vulkan-drivers\n\
+Le calcul marche aussi sans fenêtre (SSH, bureau à distance) :\n  ./Pict2Obj-PC --cli scan.zip [rapide|normal|fin|maximum]";
+
+#[cfg(not(target_os = "linux"))]
+const WINDOW_HELP: &str = "La fenêtre n'a pas pu s'ouvrir (bureau à distance sans accélération graphique ?). \
+Le calcul marche aussi sans fenêtre : Pict2Obj-PC --cli scan.zip [rapide|normal|fin|maximum]";

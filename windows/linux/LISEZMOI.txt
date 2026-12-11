@@ -1,7 +1,11 @@
 Pict2Obj PC pour Linux
 ======================
 
-Rien à installer : un seul fichier, Pict2Obj-PC.
+Un seul fichier, Pict2Obj-PC. La fenêtre a besoin de quelques bibliothèques système, déjà là
+sur la plupart des bureaux. S'il en manque une (message « libxkbcommon-x11.so could not be
+loaded » ou autre), les installer une fois (Ubuntu / Debian) :
+    sudo apt install libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxrandr2 libxi6 mesa-vulkan-drivers
+Le mode sans fenêtre (plus bas) n'en a pas besoin.
 
 Avec une fenêtre (bureau normal ou bureau à distance)
 -----------------------------------------------------
