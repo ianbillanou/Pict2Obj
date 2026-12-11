@@ -31,6 +31,8 @@ class HighResShot(
     val height: Int,
     /** Lens and sensor settings of this exact frame (focus, exposure, distortion), when known. */
     val camera: JSONObject?,
+    /** Full-resolution frame time minus the photo's ARCore frame time (0 = same sensor frame). */
+    val offsetNs: Long = 0L,
 )
 
 /**
@@ -300,19 +302,22 @@ class HighResCamera(private val context: Context) {
             var excess = recent.size - KEEP_IMAGES
             while (excess > 0 && iterator.hasNext()) {
                 val old = iterator.next()
-                if (pinned.none { abs(old.timestamp - it) <= MATCH_TOLERANCE_NS }) {
+                if (pinned.none { abs(old.timestamp - it) <= NEAR_TOLERANCE_NS }) {
                     iterator.remove()
                     old.close()
                 }
                 excess--
             }
+            // Never hold every buffer of the reader, or the camera would drop the next frames.
+            // Drop first the frame farthest from every photo in progress.
+            while (recent.size > KEEP_IMAGES + MAX_PINNED) {
+                val drop = recent.maxByOrNull { img -> pinned.minOfOrNull { abs(img.timestamp - it) } ?: Long.MAX_VALUE } ?: break
+                recent.remove(drop)
+                drop.close()
+            }
         }
     }
 
-    /**
-     * The full-resolution photo taken at [timestampNs], waiting briefly for it if needed.
-     * Returns null when it does not arrive (then the caller falls back to ARCore's image).
-     */
     /**
      * Call on the GL thread when a photo is triggered: keeps the full-resolution frame with this
      * timestamp until [take] collects it, even if the saving thread is slow (heavy CPU load made
@@ -326,7 +331,11 @@ class HighResCamera(private val context: Context) {
         }
     }
 
-    fun take(timestampNs: Long, timeoutMs: Long = 300): HighResShot? {
+    /**
+     * The full-resolution photo taken at [timestampNs], waiting briefly for it if needed.
+     * Returns null when it does not arrive (then the caller falls back to ARCore's image).
+     */
+    fun take(timestampNs: Long, timeoutMs: Long = 800): HighResShot? {
         if (size == null) return null
         try {
             return takePinned(timestampNs, timeoutMs)
@@ -335,24 +344,50 @@ class HighResCamera(private val context: Context) {
         }
     }
 
+    /** Why the last [take] found no full-resolution frame (for the scan's debug notes), or null. */
+    @Volatile var lastMiss: String? = null
+        private set
+
+    /**
+     * Prefers the frame of the same sensor exposure; when the full-resolution stream skipped it
+     * (glb-build-179: 43 of 96 close-ups fell back to 1080p although that exposure had a capture
+     * result), takes the nearest frame within [NEAR_TOLERANCE_NS]. The photo is taken while the
+     * phone is held still, so a frame or two later shows the same view.
+     */
     private fun takePinned(timestampNs: Long, timeoutMs: Long): HighResShot? {
         val deadline = System.currentTimeMillis() + timeoutMs
+        lastMiss = null
         while (true) {
-            val match = synchronized(recent) {
-                recent.minByOrNull { abs(it.timestamp - timestampNs) }
-                    ?.takeIf { abs(it.timestamp - timestampNs) <= MATCH_TOLERANCE_NS }
-                    ?.also { recent.remove(it) }
+            val (match, newest) = synchronized(recent) {
+                val nearest = recent.minByOrNull { abs(it.timestamp - timestampNs) }
+                val newestTs = recent.lastOrNull()?.timestamp ?: 0L
+                val d = nearest?.let { abs(it.timestamp - timestampNs) } ?: Long.MAX_VALUE
+                // Exact frame, or the best near one once no closer frame can still arrive.
+                val pick = nearest?.takeIf {
+                    d <= MATCH_TOLERANCE_NS || (d <= NEAR_TOLERANCE_NS && newestTs > timestampNs + MATCH_TOLERANCE_NS)
+                }
+                pick?.let { recent.remove(it) }
+                pick to newestTs
             }
             if (match != null) {
                 return try {
-                    HighResShot(ImageQuality.toNv21(match), match.width, match.height, cameraInfo(match.timestamp))
+                    HighResShot(
+                        ImageQuality.toNv21(match), match.width, match.height,
+                        cameraInfo(match.timestamp), match.timestamp - timestampNs,
+                    )
                 } finally {
                     match.close()
                 }
             }
-            val newest = synchronized(recent) { recent.lastOrNull()?.timestamp ?: 0L }
-            if (newest > timestampNs + MATCH_TOLERANCE_NS || System.currentTimeMillis() > deadline) return null
-            Thread.sleep(10)
+            val late = newest > timestampNs + NEAR_TOLERANCE_NS
+            if (late || System.currentTimeMillis() > deadline) {
+                val (oldest, count) = synchronized(recent) { (recent.firstOrNull()?.timestamp ?: 0L) to recent.size }
+                lastMiss = "no full-res frame within ${NEAR_TOLERANCE_NS / 1_000_000} ms: " +
+                    (if (late) "stream moved on" else "timed out") +
+                    ", kept $count frames from ${(oldest - timestampNs) / 1_000_000} to ${(newest - timestampNs) / 1_000_000} ms"
+                return null
+            }
+            Thread.sleep(5)
         }
     }
 
@@ -384,6 +419,8 @@ class HighResCamera(private val context: Context) {
         const val TAG = "HighResCamera"
         const val KEEP_IMAGES = 4
         const val MATCH_TOLERANCE_NS = 20_000_000L
+        /** A frame this close in time to the photo still shows the same view (phone held still). */
+        const val NEAR_TOLERANCE_NS = 70_000_000L
         const val RELOCK_DELAY_MS = 1000L
         const val MAX_PINNED = 3
         const val KEEP_RESULTS = 60

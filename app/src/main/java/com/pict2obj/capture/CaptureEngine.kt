@@ -803,10 +803,12 @@ class CaptureEngine(
         io.execute {
             // Prefer the full-resolution frame with the same sensor timestamp; same field of
             // view as ARCore's image, so intrinsics scale with the width ratio.
+            var miss: String? = null
             val full = try {
-                if (sharedCamera) highRes.take(timestamp) else null
+                if (sharedCamera) highRes.take(timestamp).also { if (it == null) miss = highRes.lastMiss } else null
             } catch (e: Exception) {
                 Log.w(TAG, "Full-resolution grab failed", e)
+                miss = "error: ${e.javaClass.simpleName}"
                 null
             } finally {
                 shotInFlight.set(false)
@@ -836,6 +838,8 @@ class CaptureEngine(
                             camera = cameraMeta,
                             intrinsicsSource = if (fromCamera2) "camera2" else "arcore",
                             arcoreIntrinsics = arcoreIntrinsics,
+                            fullResOffsetMs = full?.let { it.offsetNs / 1e6 },
+                            fullResMiss = miss,
                         )
                         (if (full != null) acceptedSharpnessFull else acceptedSharpness) += report.sharpness
                         sector?.let { coverage.markFilled(it) }

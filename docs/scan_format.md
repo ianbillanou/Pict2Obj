@@ -37,6 +37,7 @@ sont celles de la première photo. **Utiliser plutôt celles de chaque photo**, 
 | `arcore_transform_matrix`, `anchor_matrix` | poses ARCore brutes |
 | `timestamp_ns` | horodatage capteur |
 | `camera` | (si caméra partagée) réglages réels de cette photo d'après Camera2 : `focus_distance_diopters` (1/m, 0 = infini ; la focale varie légèrement avec la mise au point), `lens_moving`, `af_state`, `exposure_time_ns`, `iso`, `wb_gains_rggb`, `lens_intrinsic_calibration` [fx, fy, cx, cy, s] (pixels du capteur actif, pas de l'image), `lens_distortion` [k1, k2, k3, p1, p2], `distortion_correction_mode` (0 = aucune, 1 = rapide, 2 = haute qualité), `active_array`, `pre_correction_array`, `crop_region` [gauche, haut, largeur, hauteur] (pixels capteur) |
+| `full_res_offset_ms` | photo pleine résolution : écart de temps avec l'image ARCore de la pose (0 = même image capteur ; jusqu'à ±70 ms si le flux pleine résolution a sauté cette image, téléphone tenu immobile). `full_res_miss` : raison du repli en 1080p, le cas échéant |
 | `intrinsics_source` | `camera2` : `fl_x/fl_y/cx/cy` viennent de `lens_intrinsic_calibration` de cette photo, ramenée à l'image (crop centré au format de l'image puis mise à l'échelle) ; `arcore` : valeurs ARCore. La feuille (solvePnP) utilise les mêmes. |
 | `arcore_intrinsics` | [fx, fy, cx, cy] d'ARCore à l'échelle de l'image, pour comparaison (ARCore se trompait de ~7 % sur la focale du S24, glb-build-168) |
 
