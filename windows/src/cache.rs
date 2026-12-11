@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Bump when a step's method changes, so that old results are not reused.
-const METHOD: u32 = 2;
+const METHOD: u32 = 3;
 const STATE: &str = "etapes.json";
 
 pub const POSES: &str = "poses";

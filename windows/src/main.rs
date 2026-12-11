@@ -103,5 +103,10 @@ fn main() -> anyhow::Result<()> {
     }
     // A zip dropped on the .exe icon (or passed by "Ouvrir avec") is preselected.
     let zip = args.get(1).map(PathBuf::from).filter(|p| p.is_file());
-    ui::run(zip)
+    ui::run(zip).map_err(|e| {
+        anyhow::anyhow!(
+            "{e:#}\nLa fenêtre n'a pas pu s'ouvrir (bureau à distance sans accélération graphique ?). \
+             Le calcul marche aussi sans fenêtre : Pict2Obj-PC --cli scan.zip [rapide|normal|fin|maximum]"
+        )
+    })
 }

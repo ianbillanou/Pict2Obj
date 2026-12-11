@@ -1,9 +1,11 @@
 //! Step 3: photo texture. Every triangle gets its own patch in one atlas (no unwrapping
-//! needed). Each triangle takes its few best photos (facing it, close, unobstructed), and each
-//! texel mixes them, favouring the best one, from the full-resolution photos.
+//! needed), painted from the full-resolution photos like the phone's « Meilleure photo »: a soft
+//! choice of the single most frontal photo per triangle (a blend of several photos blurs the
+//! details as soon as they are not perfectly aligned; favouring the closest photos was worse on
+//! the phone, their small pose errors show more), inside the phone's cut-out, colours evened out.
 
 use crate::mesh::Mesh;
-use crate::scan::Frame;
+use crate::scan::{Frame, PhoneMask};
 use anyhow::{Context, Result};
 use glam::Vec3;
 use rayon::prelude::*;
@@ -11,8 +13,13 @@ use std::path::Path;
 
 const MARGIN: f32 = 1.0; // texels between a patch and its cell border
 const GAP: f32 = 1.0; // texels between the two patches sharing a cell
-const MIN_FACING: f32 = 0.2;
-const VIEWS_PER_TRIANGLE: usize = 3;
+const MIN_FACING: f32 = 0.15;
+/// Soft choice of the best photo: weight = exp(SHARPNESS × (score − best score)), score =
+/// 6 ln(facing) (the phone's « Meilleure photo », sharpness 4).
+const SHARPNESS: f32 = 4.0;
+const MIN_WEIGHT: f32 = 1e-4;
+/// Cut-out value (0-255) below which a pixel is background (edge pixels mix in the white).
+const MIN_ALPHA: u8 = 153;
 const DEPTH_WIDTH: usize = 1024;
 
 pub struct TexturedMesh {
@@ -125,16 +132,13 @@ impl DepthMap {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Choice {
-    view: u32,
-    weight: f32,
-}
-
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     mesh: &Mesh,
     frames: &[&Frame],
     shifts: &[[f32; 2]],
+    gains: &[[f32; 3]],
+    masks: &[Option<&PhoneMask>],
     scan_dir: &Path,
     max_atlas: usize,
     progress: &(dyn Fn(f32, &str) + Sync),
@@ -158,63 +162,73 @@ pub fn build(
             ((a + b + c) / 3.0, (b - a).cross(c - a).try_normalize().unwrap_or(Vec3::Y))
         })
         .collect();
+    let shift_of = |vi: usize| shifts.get(vi).copied().unwrap_or([0.0; 2]);
+    let mask_of = |vi: usize| masks.get(vi).copied().flatten();
 
-    // Pass 1: the best photos of every triangle (facing it, close, unobstructed).
+    // Score of photo vi for triangle t: 6 ln(facing) when it really shows the triangle's centre
+    // (in front, inside the photo, not hidden, inside its cut-out).
+    let score = |vi: usize, f: &Frame, dm: &DepthMap, t: usize| -> Option<f32> {
+        let (centroid, normal) = face[t];
+        let facing = normal.dot((f.eye() - centroid).try_normalize()?);
+        if facing < MIN_FACING {
+            return None;
+        }
+        let (u, v, z) = f.project(centroid, 1.0)?;
+        let border = 0.02 * f.w as f32;
+        if !(u >= border && v >= border && u <= f.w as f32 - border && v <= f.h as f32 - border) {
+            return None;
+        }
+        if !dm.visible(u, v, z, tolerance) {
+            return None;
+        }
+        if let Some(m) = mask_of(vi) {
+            let s = shift_of(vi);
+            if m.at_content(u + s[0], v + s[1]).is_none_or(|a| a < MIN_ALPHA) {
+                return None;
+            }
+        }
+        Some(6.0 * facing.ln())
+    };
+
+    // Pass 1: best score of every triangle, then the sum of the soft weights (to normalise).
     progress(0.0, "Choix des meilleures photos");
-    let mut best = vec![[Choice::default(); VIEWS_PER_TRIANGLE]; tris];
-    let mut depth_maps = Vec::with_capacity(frames.len());
+    let depth_maps: Vec<DepthMap> = frames.par_iter().map(|f| DepthMap::render(mesh, f)).collect();
+    let mut best = vec![f32::NEG_INFINITY; tris];
     for (vi, f) in frames.iter().enumerate() {
-        progress(0.3 * vi as f32 / frames.len().max(1) as f32, "Choix des meilleures photos");
-        let dm = DepthMap::render(mesh, f);
-        let eye = f.eye();
-        best.par_iter_mut().enumerate().for_each(|(t, slots)| {
-            let (centroid, normal) = face[t];
-            let to_eye = eye - centroid;
-            let distance = to_eye.length();
-            if distance < 1e-4 {
-                return;
-            }
-            let facing = normal.dot(to_eye / distance);
-            if facing < MIN_FACING {
-                return;
-            }
-            let Some((u, v, z)) = f.project(centroid, 1.0) else { return };
-            let border = 0.02 * f.w as f32;
-            if u < border || v < border || u > f.w as f32 - border || v > f.h as f32 - border {
-                return;
-            }
-            if !dm.visible(u, v, z, tolerance) {
-                return;
-            }
-            // Pixels per metre on the surface, times how squarely the photo sees it.
-            let detail = f.fx / distance * facing;
-            let weight = detail * detail;
-            if weight > slots[VIEWS_PER_TRIANGLE - 1].weight {
-                let mut pos = VIEWS_PER_TRIANGLE - 1;
-                while pos > 0 && slots[pos - 1].weight < weight {
-                    slots[pos] = slots[pos - 1];
-                    pos -= 1;
-                }
-                slots[pos] = Choice { view: vi as u32, weight };
+        progress(0.15 * vi as f32 / frames.len().max(1) as f32, "Choix des meilleures photos");
+        let dm = &depth_maps[vi];
+        best.par_iter_mut().enumerate().for_each(|(t, b)| {
+            if let Some(s) = score(vi, f, dm, t) {
+                *b = b.max(s);
             }
         });
-        depth_maps.push(dm);
     }
-    // Sharpen: the best photo dominates, the others only soften the seams.
-    for slots in best.iter_mut() {
-        let top = slots[0].weight;
-        if top <= 0.0 {
-            continue;
-        }
-        let mut total = 0.0;
-        for s in slots.iter_mut() {
-            s.weight = if s.weight > 0.0 { (s.weight / top).powi(4) } else { 0.0 };
-            total += s.weight;
-        }
-        for s in slots.iter_mut() {
-            s.weight /= total;
-        }
+    let mut total = vec![0f32; tris];
+    for (vi, f) in frames.iter().enumerate() {
+        progress(0.15 + 0.15 * vi as f32 / frames.len().max(1) as f32, "Choix des meilleures photos");
+        let dm = &depth_maps[vi];
+        total.par_iter_mut().enumerate().for_each(|(t, sum)| {
+            if let Some(s) = score(vi, f, dm, t) {
+                let w = (SHARPNESS * (s - best[t])).exp();
+                if w >= MIN_WEIGHT {
+                    *sum += w;
+                }
+            }
+        });
     }
+    // Normalised weight of photo vi for triangle t (0: not used).
+    let weight_of = |vi: usize, f: &Frame, dm: &DepthMap, t: usize| -> f32 {
+        if !(total[t] > 0.0) {
+            return 0.0;
+        }
+        match score(vi, f, dm, t) {
+            Some(s) => {
+                let w = (SHARPNESS * (s - best[t])).exp();
+                if w >= MIN_WEIGHT { w / total[t] } else { 0.0 }
+            }
+            None => 0.0,
+        }
+    };
 
     // Pass 2: fill the texels, one photo at a time (only one full-size photo in memory).
     let atlas = layout.atlas;
@@ -224,17 +238,20 @@ pub fn build(
     let cells = tris.div_ceil(2);
     for (vi, f) in frames.iter().enumerate() {
         progress(0.3 + 0.65 * vi as f32 / frames.len().max(1) as f32, "Texture depuis les photos");
-        if !best.iter().any(|s| s.iter().any(|c| c.view == vi as u32 && c.weight > 0.0)) {
+        let dm = &depth_maps[vi];
+        let weights: Vec<f32> = (0..tris).into_par_iter().map(|t| weight_of(vi, f, dm, t)).collect();
+        if !weights.iter().any(|w| *w > 0.0) {
             continue;
         }
+        let gain = gains.get(vi).copied().unwrap_or([1.0; 3]);
+        let mask = mask_of(vi);
         let image = image::open(scan_dir.join(&f.file))
             .with_context(|| format!("Photo illisible : {}", f.file))?
             .into_rgb8();
         let (iw, ih) = (image.width() as f32, image.height() as f32);
         // Intrinsics are for the size written in transforms.json; follow the real image size.
         let sx = iw / f.w.max(1) as f32;
-        let shift = shifts.get(vi).copied().unwrap_or([0.0; 2]);
-        let dm = &depth_maps[vi];
+        let shift = shift_of(vi);
         let eye = f.eye();
         let rows: Vec<(usize, &mut [u16])> = acc.chunks_mut(atlas * 4 * layout.cell).enumerate().collect();
         rows.into_par_iter().for_each(|(row, strip)| {
@@ -248,7 +265,10 @@ pub fn build(
                     if t >= tris {
                         break;
                     }
-                    let Some(choice) = best[t].iter().find(|s| s.view == vi as u32 && s.weight > 0.0) else { continue };
+                    let weight = weights[t];
+                    if weight <= 0.0 {
+                        continue;
+                    }
                     let idx = &mesh.index[t * 3..t * 3 + 3];
                     let p = [mesh.position[idx[0] as usize], mesh.position[idx[1] as usize], mesh.position[idx[2] as usize]];
                     let n = [mesh.normal[idx[0] as usize], mesh.normal[idx[1] as usize], mesh.normal[idx[2] as usize]];
@@ -279,17 +299,26 @@ pub fn build(
                             if !dm.visible(u, v, z, tolerance) {
                                 continue;
                             }
-                            let (u, v) = ((u + shift[0]) * sx, (v + shift[1]) * sx);
+                            let (cu, cv) = (u + shift[0], v + shift[1]);
+                            if let Some(m) = mask
+                                && m.at_content(cu, cv).is_none_or(|a| a < MIN_ALPHA)
+                            {
+                                continue;
+                            }
+                            let (u, v) = (cu * sx, cv * sx);
                             if u < 0.5 || v < 0.5 || u > iw - 1.5 || v > ih - 1.5 {
                                 continue;
                             }
-                            let rgb = sample(&image, u - 0.5, v - 0.5);
+                            let mut rgb = sample(&image, u - 0.5, v - 0.5);
+                            for c in 0..3 {
+                                rgb[c] = (rgb[c] * gain[c]).min(255.0);
+                            }
                             let o = (y * atlas + x0 + x) * 4;
                             for c in 0..3 {
-                                let add = (choice.weight * rgb[c] * 256.0).round().clamp(0.0, 65535.0) as u16;
+                                let add = (weight * rgb[c] * 256.0).round().clamp(0.0, 65535.0) as u16;
                                 strip[o + c] = strip[o + c].saturating_add(add);
                             }
-                            let add = (choice.weight * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                            let add = (weight * 65535.0).round().clamp(0.0, 65535.0) as u16;
                             strip[o + 3] = strip[o + 3].saturating_add(add);
                         }
                     }

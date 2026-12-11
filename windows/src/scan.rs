@@ -135,6 +135,11 @@ impl PhoneMask {
         }
         Some(self.alpha[y as usize * self.size + x as usize])
     }
+
+    /// Mask value at a pixel of the photo's content (the projected pixel plus its shift).
+    pub fn at_content(&self, x: f32, y: f32) -> Option<u8> {
+        self.at(x - self.pose_correction[0], y - self.pose_correction[1])
+    }
 }
 
 pub struct Scan {
@@ -145,6 +150,8 @@ pub struct Scan {
     pub plane: Plane,
     pub sheet_used: bool,
     pub skipped_frames: usize,
+    /// Even out brightness and colour between the photos (the phone's choice for this scan).
+    pub equalize_colors: bool,
 }
 
 impl Scan {
@@ -310,7 +317,8 @@ pub fn load(dir: &Path) -> Result<Scan> {
         bail!("Seulement {} photos utilisables dans ce scan (il en faut au moins 8)", frames.len());
     }
     let masks = load_masks(dir, &frames);
-    Ok(Scan { dir: dir.to_path_buf(), masks, frames, object_box, plane, sheet_used, skipped_frames: skipped })
+    let equalize_colors = meta["equalize_colors"].as_bool().unwrap_or(true);
+    Ok(Scan { dir: dir.to_path_buf(), masks, frames, object_box, plane, sheet_used, skipped_frames: skipped, equalize_colors })
 }
 
 /// Phone cut-outs from studio/ (optional: absent from zips of scans never cut out on the phone).

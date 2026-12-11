@@ -51,8 +51,18 @@ struct Seen {
     weight: f32,
 }
 
+/// Per photo: 2D shift and colour gains (see `align`).
+pub struct Alignment {
+    pub shifts: Vec<[f32; 2]>,
+    pub gains: Vec<[f32; 3]>,
+}
+
 /// One shift per frame, in transforms.json pixels: the photo's content for a point projected at
 /// (u, v) is at (u + dx, v + dy). Starts from the phone's pose correction when there is one.
+/// With `equalize`, also RGB gains per photo that even out brightness and colour between the
+/// photos (exposure and white balance drifting during the capture), like the phone does; the
+/// shifts are then searched on the evened-out colours.
+#[allow(clippy::too_many_arguments)]
 pub fn align(
     mesh: &Mesh,
     frames: &[&Frame],
@@ -60,8 +70,9 @@ pub fn align(
     masks: &[PhoneMask],
     scan_dir: &Path,
     passes: usize,
+    equalize: bool,
     progress: &(dyn Fn(f32, &str) + Sync),
-) -> Result<Vec<[f32; 2]>> {
+) -> Result<Alignment> {
     let nv = frames.len();
     let mut shift = vec![[0f32; 2]; nv];
     let mask_of: HashMap<&str, &PhoneMask> = masks
@@ -78,8 +89,9 @@ pub fn align(
         }
     }
     let tris = mesh.index.len() / 3;
-    if nv < 2 || tris == 0 || passes == 0 {
-        return Ok(shift);
+    let unchanged = |shift: Vec<[f32; 2]>| Ok(Alignment { gains: vec![[1.0; 3]; shift.len()], shifts: shift });
+    if nv < 2 || tris == 0 || (passes == 0 && !equalize) {
+        return unchanged(shift);
     }
 
     // Surface samples: triangle centroids (with a stride that bounds the cost).
@@ -95,7 +107,7 @@ pub fn align(
     }
     let np = point.len();
     if np == 0 {
-        return Ok(shift);
+        return unchanged(shift);
     }
     let tolerance = {
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -109,7 +121,7 @@ pub fn align(
     // Reduced photos and the samples each one sees (facing it, not hidden, inside its cut-out).
     progress(0.0, "Recalage des photos : lecture");
     let done = std::sync::atomic::AtomicUsize::new(0);
-    let prepared: Vec<Option<(Reduced, Vec<Seen>)>> = frames
+    let mut prepared: Vec<Option<(Reduced, Vec<Seen>)>> = frames
         .par_iter()
         .enumerate()
         .map(|(vi, f)| {
@@ -119,6 +131,18 @@ pub fn align(
             r
         })
         .collect();
+
+    // Colour gains, applied to the reduced copies before the alignment.
+    let gains = if equalize { color_gains(&prepared, np) } else { vec![[1.0; 3]; nv] };
+    for (p, g) in prepared.iter_mut().zip(&gains) {
+        if let Some((img, _)) = p {
+            for px in img.rgb.chunks_exact_mut(3) {
+                for c in 0..3 {
+                    px[c] = (px[c] * g[c]).min(255.0);
+                }
+            }
+        }
+    }
 
     // Shifts relative to the starting one, in reduced pixels.
     let mut rel = vec![[0f32; 2]; nv];
@@ -202,7 +226,106 @@ pub fn align(
         }
     }
     progress(1.0, "Recalage des photos");
-    Ok(shift)
+    Ok(Alignment { shifts: shift, gains })
+}
+
+/// Per photo RGB gains (port of the phone's gs::colorGains): each photo's gain is the weighted
+/// median, per channel, of (consensus of the other photos / own colour) over the surface points
+/// they share; dark and clipped values are left out. Normalised so that the geometric mean of
+/// the fitted photos is 1, each within [0.5, 2]; a photo sharing too little keeps 1.
+fn color_gains(prepared: &[Option<(Reduced, Vec<Seen>)>], np: usize) -> Vec<[f32; 3]> {
+    const LOW: f32 = 12.0;
+    const HIGH: f32 = 245.0;
+    const BINS: usize = 400;
+    const LOG_RANGE: f32 = 1.0;
+    const MIN_SAMPLES: usize = 200;
+    let nv = prepared.len();
+    let mut gain = vec![[1f32; 3]; nv];
+    if nv < 2 || np == 0 {
+        return gain;
+    }
+    // Each photo's own colour at the points it sees, read once.
+    let own: Vec<Vec<(u32, f32, [f32; 3])>> = prepared
+        .iter()
+        .map(|p| match p {
+            Some((img, seen)) => seen.iter().filter_map(|s| Some((s.point, s.weight, img.sample(s.x, s.y)?))).collect(),
+            None => Vec::new(),
+        })
+        .collect();
+    for _ in 0..5 {
+        let mut sum = vec![0f32; np * 3];
+        let mut weight = vec![0f32; np * 3];
+        for (vi, list) in own.iter().enumerate() {
+            for &(p, w, rgb) in list {
+                for c in 0..3 {
+                    if rgb[c] < LOW || rgb[c] > HIGH {
+                        continue;
+                    }
+                    sum[p as usize * 3 + c] += w * gain[vi][c] * rgb[c];
+                    weight[p as usize * 3 + c] += w;
+                }
+            }
+        }
+        let fitted: Vec<Option<[f32; 3]>> = own
+            .par_iter()
+            .enumerate()
+            .map(|(vi, list)| {
+                let mut out = [1f32; 3];
+                for (c, o) in out.iter_mut().enumerate() {
+                    let mut hist = vec![0f32; BINS];
+                    let (mut total, mut count) = (0f64, 0usize);
+                    for &(p, w, rgb) in list {
+                        let x = rgb[c];
+                        if !(LOW..=HIGH).contains(&x) {
+                            continue;
+                        }
+                        let k = p as usize * 3 + c;
+                        let others = weight[k] - w;
+                        if others <= 1e-6 {
+                            continue;
+                        }
+                        let target = (sum[k] - w * gain[vi][c] * x) / others;
+                        if !(target > 1.0) {
+                            continue;
+                        }
+                        let r = (target / x).ln();
+                        if !r.is_finite() {
+                            continue;
+                        }
+                        let bin = ((r + LOG_RANGE) / (2.0 * LOG_RANGE) * BINS as f32).floor();
+                        if !(0.0..BINS as f32).contains(&bin) {
+                            continue;
+                        }
+                        hist[bin as usize] += w;
+                        total += w as f64;
+                        count += 1;
+                    }
+                    if count < MIN_SAMPLES || total <= 0.0 {
+                        return None; // too little overlap: photo kept as it is
+                    }
+                    let (mut acc, mut bin) = (0f64, 0usize);
+                    while bin < BINS - 1 && acc + (hist[bin] as f64) < 0.5 * total {
+                        acc += hist[bin] as f64;
+                        bin += 1;
+                    }
+                    let r = (bin as f32 + 0.5) / BINS as f32 * 2.0 * LOG_RANGE - LOG_RANGE;
+                    *o = r.exp().clamp(0.5, 2.0);
+                }
+                Some(out)
+            })
+            .collect();
+        for c in 0..3 {
+            let logs: Vec<f64> = fitted.iter().flatten().map(|g| (g[c] as f64).ln()).collect();
+            let norm = if logs.is_empty() { 1.0 } else { (-logs.iter().sum::<f64>() / logs.len() as f64).exp() as f32 };
+            for vi in 0..nv {
+                gain[vi][c] = match fitted[vi] {
+                    Some(g) => (g[c] * norm).clamp(0.5, 2.0),
+                    None => 1.0,
+                };
+            }
+        }
+    }
+    gain
 }
 
 #[allow(clippy::too_many_arguments)]

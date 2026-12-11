@@ -65,6 +65,7 @@ fn ball_scan(b: ObjectBox) -> Scan {
         plane: Plane { point: b.base, normal: Vec3::Y },
         sheet_used: true,
         skipped_frames: 0,
+        equalize_colors: true,
     }
 }
 
