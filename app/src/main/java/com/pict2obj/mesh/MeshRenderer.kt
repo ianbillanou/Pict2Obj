@@ -138,7 +138,10 @@ class MeshRenderer(
         val photoView = photoMode && projection != null && photoProgram != 0
         val program = if (photoView) photoProgram else program
         GLES20.glUseProgram(program)
-        if (photoView) projection?.bind(program, eye)
+        if (photoView) {
+            projection?.bind(program, eye)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(program, "uViewEye"), eye[0], eye[1], eye[2])
+        }
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
         // The two programs may number their attributes differently: start from a clean state.
         for (i in 0 until 4) GLES20.glDisableVertexAttribArray(i)
@@ -259,6 +262,7 @@ class MeshRenderer(
             uniform float uW[4];
             uniform int uPhotoCount;
             uniform float uSize;
+            uniform vec3 uViewEye;
             in vec3 vPos;
             in vec2 vUv;
             out vec4 fragColor;
@@ -285,6 +289,7 @@ class MeshRenderer(
                 vec4 base = texture(uTex, vUv);
                 // Face normal from the surface itself, turned towards the viewer.
                 vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
+                if (dot(n, uViewEye - vPos) < 0.0) n = -n;
                 vec3 acc = vec3(0.0);
                 float wsum = 0.0;
                 if (uPhotoCount > 0) addPhoto(uPhoto0, uDepth0, 0, n, acc, wsum);
