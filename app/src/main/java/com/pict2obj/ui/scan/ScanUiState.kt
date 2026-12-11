@@ -40,7 +40,8 @@ sealed interface MeshState {
         val photosOutdated: Boolean = false,
     ) : MeshState
 
-    data object Failed : MeshState
+    /** [detail]: the real error (exception class and message), shown under the generic text. */
+    data class Failed(val detail: String) : MeshState
 }
 
 enum class ScanTab { Mesh, Photos }

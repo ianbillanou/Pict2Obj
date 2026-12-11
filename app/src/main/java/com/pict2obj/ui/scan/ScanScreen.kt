@@ -295,8 +295,15 @@ private fun MeshTab(uiState: ScanUiState, actions: ScanActions) {
             }
         }
         MeshState.Building -> Progress(stringResource(R.string.scan_mesh_building), null)
-        MeshState.Failed -> {
+        is MeshState.Failed -> {
             Text(stringResource(R.string.scan_mesh_failed), color = MaterialTheme.colorScheme.error)
+            if (mesh.detail.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    stringResource(R.string.scan_mesh_failed_detail, mesh.detail),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = actions::createMesh) { Text(stringResource(R.string.scan_retry)) }
