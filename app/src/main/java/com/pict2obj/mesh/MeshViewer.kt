@@ -36,6 +36,8 @@ fun MeshViewer(
     photos: File? = null,
     scanDir: File? = null,
     photoMode: Boolean = false,
+    /** Hands out a function that records a 360° video (file, progress 0..1, done with file or null), on the main thread. */
+    onSpinReady: ((File, (Float) -> Unit, (File?) -> Unit) -> Unit) -> Unit = {},
 ) {
     val loadedPair by produceState<Pair<GlbMesh, PhotoViews?>?>(null, glb, photos) {
         value = withContext(Dispatchers.IO) {
@@ -59,10 +61,19 @@ fun MeshViewer(
                 factory = { context ->
                     GLSurfaceView(context).apply {
                         setEGLContextClientVersion(3)
+                        // A config a video encoder can draw into too (360° video).
+                        setEGLConfigChooser(SpinVideoEncoder.ConfigChooser())
                         setRenderer(renderer)
                         renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
                         renderer.requestRender = ::requestRender
                         renderer.queueEvent = ::queueEvent
+                        onSpinReady { file, progress, done ->
+                            renderer.recordSpin(
+                                file,
+                                onProgress = { p -> mainHandler.post { progress(p) } },
+                                onDone = { result -> mainHandler.post { done(result) } },
+                            )
+                        }
                         onCaptureReady { deliver ->
                             renderer.capture { bitmap -> mainHandler.post { deliver(bitmap) } }
                             requestRender()

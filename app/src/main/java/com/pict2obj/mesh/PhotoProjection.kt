@@ -36,6 +36,9 @@ internal class PhotoProjection(
     private val failed = mutableSetOf<Int>()
     private val decoder = Executors.newSingleThreadExecutor()
     @Volatile private var released = false
+    /** After [bind]: every photo wanted for that viewpoint was loaded (or could not be). */
+    var ready = false
+        private set
     private var frame = 0L
     private var depthProgram = 0
     private var depthFbo = 0
@@ -72,6 +75,7 @@ internal class PhotoProjection(
      * Returns how many were bound.
      */
     fun bind(program: Int, eye: FloatArray): Int {
+        ready = false
         if (released) return 0
         frame++
         val d = floatArrayOf(eye[0] - center[0], eye[1] - center[1], eye[2] - center[2])
@@ -83,6 +87,7 @@ internal class PhotoProjection(
         ranked.take(PREFETCH).forEach(::ensureLoaded)
         val wanted = ranked.take(MAX_PHOTOS * 2)
         val loaded = wanted.mapNotNull { i -> slots.firstOrNull { it.view == i } }.take(MAX_PHOTOS)
+        ready = ranked.take(MAX_PHOTOS).all { i -> slots.any { it.view == i } }
         if (loaded.isEmpty()) {
             GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uPhotoCount"), 0)
             return 0

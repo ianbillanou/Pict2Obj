@@ -53,4 +53,7 @@
     <string name="object_painting_blend">mélange</string>
     <string name="object_painting_best">meilleure photo</string>
     <string name="object_no_align">sans recalage</string>
+    <string name="object_share_video">Partager une vidéo 360 (WhatsApp…)</string>
+    <string name="object_video_progress">Vidéo 360 en cours : %1$d %%</string>
+    <string name="object_video_failed">La vidéo n\'a pas pu être créée sur ce téléphone.</string>
 </resources>

@@ -44,6 +44,9 @@ class MeshRenderer(
     private var width = 1
     private var height = 1
     private val perspective = FloatArray(16)
+    private val squarePerspective = FloatArray(16)
+    /** Video being recorded (GL thread only). */
+    @Volatile private var spin: Spin? = null
     private val view = FloatArray(16)
     private val mvp = FloatArray(16)
     private val target = floatArrayOf(0f, (mesh.min[1] + mesh.max[1]) / 2, 0f)
@@ -86,6 +89,12 @@ class MeshRenderer(
         }
         projection?.release()
         projection = null
+        // A new GL context: a video in progress cannot go on.
+        spin?.let {
+            spin = null
+            it.encoder.cancel()
+            it.onDone(null)
+        }
         val photoData = photos
         val photoDir = scanDir
         if (photoData != null && photoDir != null && textureId != 0 && mesh.uvs != null) {
@@ -114,6 +123,10 @@ class MeshRenderer(
     /** Stops background photo loading. */
     fun release() {
         projection?.release()
+        spin?.let {
+            spin = null
+            it.encoder.cancel()
+        }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -121,9 +134,93 @@ class MeshRenderer(
         this.height = height
         GLES20.glViewport(0, 0, width, height)
         Matrix.perspectiveM(perspective, 0, FOV_DEG, width.toFloat() / height, radius * 0.05f, radius * 50f)
+        Matrix.perspectiveM(squarePerspective, 0, FOV_DEG, 1f, radius * 0.05f, radius * 50f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        val recording = spin
+        if (recording == null) {
+            drawScene(perspective)
+        } else {
+            stepSpin(recording)
+        }
+        captureCallback?.let { callback ->
+            captureCallback = null
+            callback(readPixels())
+        }
+    }
+
+    /**
+     * Records a full turn of the object, as shown now (photo or texture mode, height, zoom), into
+     * [file] (square MP4). [onProgress] gets 0..1; [onDone] the file, or null on failure. The
+     * calls come on the GL thread. Must be called on the main thread; GL work is queued.
+     */
+    fun recordSpin(file: File, onProgress: (Float) -> Unit, onDone: (File?) -> Unit) {
+        val queue = queueEvent ?: return onDone(null)
+        queue(
+            Runnable {
+                if (spin != null) return@Runnable
+                try {
+                    val encoder = SpinVideoEncoder.start(file, VIDEO_SIZE)
+                    spin = Spin(encoder, azimuthDeg, onProgress, onDone)
+                } catch (e: Exception) {
+                    android.util.Log.w("MeshRenderer", "Video could not start", e)
+                    onDone(null)
+                }
+                requestRender?.invoke()
+            },
+        )
+    }
+
+    private class Spin(
+        val encoder: SpinVideoEncoder,
+        val startAzimuth: Float,
+        val onProgress: (Float) -> Unit,
+        val onDone: (File?) -> Unit,
+    ) {
+        var frame = 0
+        var waitStartMs = 0L
+    }
+
+    /** One step of the recording: draws the next angle on screen, and into the video once its photos are loaded. */
+    private fun stepSpin(s: Spin) {
+        azimuthDeg = s.startAzimuth + 360f * s.frame / SPIN_FRAMES
+        drawScene(perspective)
+        val waiting = photoMode && projection != null && photoProgram != 0 && projection?.ready != true
+        val now = System.currentTimeMillis()
+        if (waiting) {
+            if (s.waitStartMs == 0L) s.waitStartMs = now
+            // Photos load in the background and ask for a new frame; do not wait forever though.
+            if (now - s.waitStartMs < MAX_PHOTO_WAIT_MS) {
+                requestRender?.invoke()
+                return
+            }
+        }
+        s.waitStartMs = 0L
+        val ok = s.encoder.drawFrame(s.frame) {
+            GLES20.glViewport(0, 0, VIDEO_SIZE, VIDEO_SIZE)
+            drawScene(squarePerspective)
+        }
+        GLES20.glViewport(0, 0, width, height)
+        if (!ok) {
+            spin = null
+            s.encoder.cancel()
+            azimuthDeg = s.startAzimuth
+            s.onDone(null)
+            return
+        }
+        s.frame++
+        s.onProgress(s.frame.toFloat() / SPIN_FRAMES)
+        if (s.frame >= SPIN_FRAMES) {
+            spin = null
+            azimuthDeg = s.startAzimuth
+            val done = s.encoder.finish()
+            s.onDone(if (done) s.encoder.file else null)
+        }
+        requestRender?.invoke()
+    }
+
+    private fun drawScene(proj: FloatArray) {
         val az = Math.toRadians(azimuthDeg.toDouble())
         val el = Math.toRadians(elevationDeg.toDouble())
         val distance = radius * DISTANCE_FACTOR / zoom
@@ -133,7 +230,7 @@ class MeshRenderer(
             target[2] + distance * (cos(el) * cos(az)).toFloat(),
         )
         Matrix.setLookAtM(view, 0, eye[0], eye[1], eye[2], target[0], target[1], target[2], 0f, 1f, 0f)
-        Matrix.multiplyMM(mvp, 0, perspective, 0, view, 0)
+        Matrix.multiplyMM(mvp, 0, proj, 0, view, 0)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         val photoView = photoMode && projection != null && photoProgram != 0
         val program = if (photoView) photoProgram else program
@@ -180,11 +277,6 @@ class MeshRenderer(
         } else {
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, mesh.vertexCount)
         }
-
-        captureCallback?.let { callback ->
-            captureCallback = null
-            callback(readPixels())
-        }
     }
 
     private fun readPixels(): Bitmap {
@@ -199,6 +291,10 @@ class MeshRenderer(
 
     companion object {
         private const val FOV_DEG = 35f
+        private const val VIDEO_SIZE = 720
+        /** 6 s at 30 frames/s: one turn. */
+        private const val SPIN_FRAMES = 180
+        private const val MAX_PHOTO_WAIT_MS = 4000L
         private const val DISTANCE_FACTOR = 3.6f
         private const val VERTEX = """
             uniform mat4 uMvp;

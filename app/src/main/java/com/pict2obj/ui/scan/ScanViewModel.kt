@@ -53,6 +53,9 @@ interface ScanActions {
     fun setPhotoMode(enabled: Boolean)
     fun shareMeshFile()
     fun shareImage(image: Bitmap)
+    fun shareVideo(video: File)
+    /** Where the 360° video is recorded before sharing. */
+    fun spinVideoFile(): File
     fun shareOne(frame: SpinFrame)
     fun shareSet(first: SpinFrame, count: Int)
 }
@@ -270,6 +273,13 @@ class ScanViewModel(application: Application, private val scanId: String) : Andr
     override fun shareMeshFile() {
         val glb = (uiState.value.mesh as? MeshState.Ready)?.glb ?: return
         shareFiles { listOf(glb) to "model/gltf-binary" }
+    }
+
+    override fun spinVideoFile(): File = File(getApplication<Application>().cacheDir, "video360.mp4")
+
+    override fun shareVideo(video: File) {
+        DebugReport.event(scanDir, "360 video: ${video.length() / 1024} KB")
+        shareFiles { listOf(video) to "video/mp4" }
     }
 
     override fun shareImage(image: Bitmap) {
