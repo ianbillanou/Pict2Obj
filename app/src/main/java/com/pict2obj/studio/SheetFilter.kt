@@ -16,6 +16,13 @@ import kotlin.math.abs
  * bound was used, pepper mill, build 154), and marker areas must be black ink or bright paper.
  * Removed pixels must also connect to the background through other removed pixels: neutral labels
  * inside the object's outline stay.
+ *
+ * The grey centre's reference brightness comes only from mid-grey pixels.
+ *
+ * Near the object, a dark pixel counts as ink only with bright paper of the sheet in sight within
+ * about half a square around it: every spot of a visible sheet has some, while a black object
+ * standing over the squares hides them all (the lower part of a black speaker housing was erased
+ * on every photo, build 205).
  */
 object SheetFilter {
     // Page and margins, metres, sheet frame: x across, z down the page, origin at the centre.
@@ -80,6 +87,8 @@ object SheetFilter {
         val count = size * size
         val cls = ByteArray(count)
         val isNear = BooleanArray(count)
+        // Camera depth of the sheet point behind each pixel, for the size of a square there.
+        val depth = FloatArray(count)
         for (i in 0 until count) {
             val x = i % size + 0.5f
             val y = i / size + 0.5f
@@ -95,6 +104,7 @@ object SheetFilter {
             if (abs(den) < 1e-9f) continue
             val t = originToPlane / den
             if (t <= 0f) continue
+            depth[i] = t
             val rx = o[0] + t * dx - p0[0]
             val ry = o[1] + t * dy - p0[1]
             val rz = o[2] + t * dz - p0[2]
@@ -117,7 +127,12 @@ object SheetFilter {
             if (neutral(p, loose = true)) hist[brightness(p)]++
         }
         val white = median(whiteHist)
-        val grey = median(greyHist)
+        // The grey centre is mostly hidden under the object: only mid-grey pixels set its reference,
+        // or a dark object over it becomes the "grey" and is erased (black speaker housing, build 205).
+        if (white != null) {
+            for (k in greyHist.indices) if (k < GREY_MIN * white || k > GREY_MAX * white) greyHist[k] = 0
+        }
+        val grey = if (white != null) median(greyHist) else null
         // Ink of the black squares (second sheet only); a dark object part is often a little
         // lighter than the ink, so near the object it must match the ink, not just be dark.
         val black = median(blackHist)?.takeIf { white != null && it < 0.5f * white }
@@ -137,6 +152,46 @@ object SheetFilter {
                     if (tight) b > 0.8f * grey && b < 1.2f * grey else b < 1.5f * grey) ||
                 ((c and BLACK) != 0 && neutral(p, loose = !tight) &&
                     if (tight) white != null && b < 0.3f * white && (black == null || b < black + 0.08f * white) else true)
+        }
+
+        // Near the object, dark ink needs bright paper close by (see the class comment).
+        val paper = IntArray((size + 1) * (size + 1)) // integral image of paper pixels
+        for (y in 0 until size) {
+            var row = 0
+            for (x in 0 until size) {
+                val i = y * size + x
+                val c = cls[i].toInt()
+                val b = brightness(pixels[i])
+                // Whether or not the cut-out kept it: most of the visible sheet is already background.
+                val isPaper = c != OFF && neutral(pixels[i], loose = true) && (
+                    ((c and WHITE) != 0 && white != null && b > PAPER_MIN * white) ||
+                        ((c and GREY) != 0 && grey != null && b > 0.8f * grey && b < 1.2f * grey)
+                    )
+                if (isPaper) row++
+                paper[(y + 1) * (size + 1) + x + 1] = paper[y * (size + 1) + x + 1] + row
+            }
+        }
+        // View pixels per photo pixel, then view pixels per metre at depth t: focal × scale / t.
+        val scale = kotlin.math.sqrt(abs(v[0] * v[4] - v[1] * v[3])).let { if (it > 1e-9f) 1f / it else 0f }
+        val pixelsPerMetre = frame.fx * scale
+        val reach = if (layout == 2) PAPER_REACH_V2 else PAPER_REACH_V1
+        for (i in 0 until count) {
+            if (!sheet[i] || !isNear[i] || depth[i] <= 0f) continue
+            val c = cls[i].toInt()
+            if ((c and BLACK) == 0) continue
+            val b = brightness(pixels[i])
+            if (white != null && b > PAPER_MIN * white) continue // paper itself
+            val r = (pixelsPerMetre * reach / depth[i]).coerceIn(1f, size.toFloat()).toInt()
+            val x = i % size
+            val y = i / size
+            val x0 = maxOf(0, x - r)
+            val x1 = minOf(size, x + r + 1)
+            val y0 = maxOf(0, y - r)
+            val y1 = minOf(size, y + r + 1)
+            val found = paper[y1 * (size + 1) + x1] - paper[y0 * (size + 1) + x1] -
+                paper[y1 * (size + 1) + x0] + paper[y0 * (size + 1) + x0]
+            val area = (x1 - x0) * (y1 - y0)
+            if (found < maxOf(2, (PAPER_MIN_FRACTION * area).toInt())) sheet[i] = false
         }
 
         // Keep only sheet pixels connected to the background through sheet pixels.
@@ -231,4 +286,15 @@ object SheetFilter {
     }
 
     private const val MIN_SAMPLES = 200
+
+    // Bright paper around dark ink: at least this share of the paper's brightness, within this
+    // distance on the sheet (a bit over half a square or marker), covering this share of the area.
+    private const val PAPER_MIN = 0.6f
+    private const val PAPER_REACH_V2 = 0.6f * V2_SQUARE
+    private const val PAPER_REACH_V1 = 0.020f
+    private const val PAPER_MIN_FRACTION = 0.02f
+
+    // Printed grey (128/255) as seen next to the paper, with room for lighting.
+    private const val GREY_MIN = 0.3f
+    private const val GREY_MAX = 0.85f
 }
