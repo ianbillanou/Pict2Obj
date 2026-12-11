@@ -101,6 +101,9 @@ jobs:
     needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: windows/assets
       - uses: actions/download-artifact@v4
         with:
           name: Pict2Obj-PC-exe
@@ -116,9 +119,13 @@ jobs:
           files: |
             Pict2Obj-PC.exe
             Pict2Obj-PC-linux.tar.gz
+            windows/assets/pict2obj_feuille_A4.pdf
+            windows/assets/pict2obj_feuille_A3.pdf
           body: |
             Windows : télécharger Pict2Obj-PC.exe, double-cliquer (pas d'installation).
             Si Windows affiche « Windows a protégé votre ordinateur » : Informations complémentaires → Exécuter quand même.
 
             Linux : télécharger Pict2Obj-PC-linux.tar.gz, l'extraire, puis double-cliquer Pict2Obj-PC
             (ou dans un terminal : ./Pict2Obj-PC). Mode d'emploi dans LISEZMOI.txt.
+
+            Feuilles à marqueurs : pict2obj_feuille_A4.pdf et pict2obj_feuille_A3.pdf, à imprimer à 100 % (aussi dans l'appli : « Feuilles à imprimer… »).

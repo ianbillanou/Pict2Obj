@@ -44,6 +44,8 @@ pub struct Settings {
     /// Shape of the 3D object from the phone's cut-outs (fast, hollows filled) instead of from
     /// a splat computed on the graphics card (slower, keeps hollows).
     pub fast_shape: bool,
+    /// With the silhouette shape: also carve the hollows measured on the photos (« avec creux »).
+    pub hollows: bool,
 }
 
 impl Settings {
@@ -52,6 +54,12 @@ impl Settings {
     /// Whether the graphics card has to compute a splat at all.
     pub fn needs_training(&self) -> bool {
         self.make_splat || (self.make_glb && !self.fast_shape)
+    }
+
+    /// Multi-view depth for the shape « avec creux » (None: not used).
+    pub fn hollow_params(&self) -> Option<crate::mvs::Params> {
+        (self.make_glb && self.fast_shape && self.hollows)
+            .then(|| crate::mvs::Params { map: (self.grid * 3 / 4).clamp(256, 512), neighbours: 6 })
     }
 
     pub fn training(&self) -> (u32, u32) {
@@ -102,6 +110,7 @@ impl Preset {
             make_glb: true,
             make_splat: false,
             fast_shape: true,
+            hollows: false,
         }
     }
 }
@@ -318,7 +327,12 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
     } else {
         "Forme de l'objet 3D : silhouettes du téléphone + creux vus par le splat (précise)".to_owned()
     });
-    let options = mesh::MeshOptions { resolution: settings.grid, target_triangles: settings.triangles, cut_above_plane: shape_cut };
+    let options = mesh::MeshOptions {
+        resolution: settings.grid,
+        target_triangles: settings.triangles,
+        cut_above_plane: shape_cut,
+        hollows: settings.hollow_params(),
+    };
     let shape_grid = mesh::shape_resolution(scan.object_box, settings.grid, !scan.masks.is_empty());
     if (shape_grid as f32) < 0.95 * settings.grid as f32 {
         report.push(format!(
@@ -438,7 +452,11 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
         report.push(if refused {
             format!("Creux vus par le splat : {:.0} % de l'objet, invraisemblable, forme des silhouettes gardée", share * 100.0)
         } else {
-            format!("Creux vus par le splat : {:.1} % de la forme des silhouettes retirés", share * 100.0)
+            format!(
+                "Creux vus {} : {:.1} % de la forme des silhouettes retirés",
+                if settings.hollow_params().is_some() { "sur les photos" } else { "par le splat" },
+                share * 100.0
+            )
         });
     }
     if settings.make_glb && std::env::var_os("PICT2OBJ_METRIC").is_some() {

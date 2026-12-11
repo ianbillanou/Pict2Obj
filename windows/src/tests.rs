@@ -94,7 +94,7 @@ fn ball_becomes_a_closed_mesh_without_table_or_specks() {
     let r = 0.04;
     let scan = ball_scan(b);
     let (gaussians, center) = ball_scene(&b, r);
-    let options = MeshOptions { resolution: 128, target_triangles: 20_000, cut_above_plane: 0.002 };
+    let options = MeshOptions { resolution: 128, target_triangles: 20_000, cut_above_plane: 0.002, hollows: None };
     let (m, solid) = mesh::build(&scan, Some(&gaussians), &options, &|_, _| {}).expect("mesh");
     assert!(m.index.len() / 3 <= 20_000 + 100, "{} triangles", m.index.len() / 3);
     // Every vertex near the sphere (or on the flat cut at the bottom), none on the table.
@@ -280,7 +280,7 @@ fn cup_keeps_its_hollow_and_its_walls() {
             g.push(Gaussian { mean: p, opacity: 0.95, scale: Vec3::new(0.002, 0.0003, 0.002), rot: Mat3::IDENTITY });
         }
     }
-    let options = MeshOptions { resolution: 128, target_triangles: 40_000, cut_above_plane: 0.002 };
+    let options = MeshOptions { resolution: 128, target_triangles: 40_000, cut_above_plane: 0.002, hollows: None };
     let radial = |p: &Vec3| ((p.x - axis.x).powi(2) + (p.z - axis.z).powi(2)).sqrt();
 
     // Silhouettes alone: a closed lid over the cup.
@@ -379,7 +379,7 @@ fn mesh_and_solid_survive_the_cache() {
     let b = test_box();
     let scan = ball_scan(b);
     let (gaussians, _) = ball_scene(&b, 0.04);
-    let options = MeshOptions { resolution: 96, target_triangles: 5_000, cut_above_plane: 0.002 };
+    let options = MeshOptions { resolution: 96, target_triangles: 5_000, cut_above_plane: 0.002, hollows: None };
     let (m, solid) = mesh::build(&scan, Some(&gaussians), &options, &|_, _| {}).expect("mesh");
     let back = mesh::Mesh::from_bytes(&m.to_bytes()).expect("mesh back");
     assert_eq!(back.index, m.index);

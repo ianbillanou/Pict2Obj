@@ -48,6 +48,8 @@ struct App {
     recompute_all: bool,
     /// What the next run will redo (zip, settings and choice it was computed for).
     plan: Option<(PathBuf, Settings, bool, cache::Plan)>,
+    /// Outcome of the last « Feuilles à imprimer » click.
+    sheets: Option<String>,
 }
 
 impl Default for App {
@@ -64,6 +66,7 @@ impl Default for App {
             cancel: Arc::new(AtomicBool::new(false)),
             recompute_all: false,
             plan: None,
+            sheets: None,
         }
     }
 }
@@ -238,6 +241,23 @@ impl eframe::App for App {
                         self.cancel.store(false, Ordering::Relaxed);
                     }
                 });
+                if ui
+                    .button("Feuilles à imprimer…")
+                    .on_hover_text("Enregistre les feuilles à marqueurs A4 et A3 (PDF), à imprimer à 100 %.")
+                    .clicked()
+                    && let Some(dir) = rfd::FileDialog::new().set_title("Dossier où enregistrer les feuilles").pick_folder()
+                {
+                    self.sheets = Some(match crate::sheets::save(&dir) {
+                        Ok(_) => format!(
+                            "Feuilles A4 et A3 enregistrées dans {}. Imprimer à 100 % (taille réelle), sans « ajuster à la page ».",
+                            dir.display()
+                        ),
+                        Err(e) => format!("{e:#}"),
+                    });
+                }
+                if let Some(m) = &self.sheets {
+                    ui.label(m);
+                }
             });
             ui.add_space(6.0);
 
@@ -255,6 +275,7 @@ impl eframe::App for App {
                                     make_glb: old.make_glb,
                                     make_splat: old.make_splat,
                                     fast_shape: old.fast_shape,
+                                    hollows: old.hollows,
                                     ..p.settings()
                                 };
                             }
@@ -266,15 +287,24 @@ impl eframe::App for App {
                         ui.checkbox(&mut self.settings.make_splat, "le splat (PLY)");
                     });
                     if self.settings.make_glb {
+                        // 0: silhouettes, 1: silhouettes + hollows from the photos, 2: splat.
+                        let mut mode = match (self.settings.fast_shape, self.settings.hollows) {
+                            (true, false) => 0,
+                            (true, true) => 1,
+                            (false, _) => 2,
+                        };
                         ui.horizontal(|ui| {
                             ui.label("Forme de l'objet 3D :");
-                            ui.radio_value(&mut self.settings.fast_shape, true, "Silhouettes (rapide)");
-                            ui.radio_value(&mut self.settings.fast_shape, false, "Carte graphique (précise)");
+                            ui.radio_value(&mut mode, 0, "Silhouettes (actuelle)");
+                            ui.radio_value(&mut mode, 1, "Avec creux (photos)");
+                            ui.radio_value(&mut mode, 2, "Carte graphique (splat)");
                         });
-                        ui.label(if self.settings.fast_shape {
-                            "Silhouettes : forme tirée du détourage fait sur le téléphone (1 à 2 min). Les creux sont bouchés."
-                        } else {
-                            "Carte graphique : forme des silhouettes, creusée par un splat court là où il voit des creux (anse, intérieur de tasse). Plus long."
+                        self.settings.fast_shape = mode != 2;
+                        self.settings.hollows = mode == 1;
+                        ui.label(match mode {
+                            0 => "Silhouettes : forme tirée du détourage fait sur le téléphone (1 à 2 min). Les creux sont bouchés.",
+                            1 => "Avec creux : forme des silhouettes, creusée là où plusieurs photos voient une surface plus loin (intérieur d'un haut-parleur, d'un bol, dessous en retrait). Calcul par le processeur, quelques minutes de plus.",
+                            _ => "Carte graphique : forme des silhouettes, creusée par un splat court là où il voit des creux (anse, intérieur de tasse). Plus long.",
                         });
                     }
                     if self.settings.needs_training() {

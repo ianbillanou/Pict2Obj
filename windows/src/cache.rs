@@ -69,7 +69,10 @@ pub fn keys(settings: &Settings) -> Keys {
     // The silhouette shape does not use the splat (even when one is made for itself).
     let shape = match (&splat, silhouettes) {
         (Some(s), false) => format!("{s} | précise grille{}", settings.grid),
-        _ => format!("m{METHOD} silhouettes grille{}", settings.grid),
+        _ => match settings.hollow_params() {
+            Some(h) => format!("m{METHOD} silhouettes creux{}x{} grille{}", h.map, h.neighbours, settings.grid),
+            None => format!("m{METHOD} silhouettes grille{}", settings.grid),
+        },
     };
     let triangles = format!("{shape} | tri{}", settings.triangles);
     // The refined poses depend on the scan only; every later step uses them (the method number
