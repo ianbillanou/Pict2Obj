@@ -101,7 +101,8 @@ class ScanImporter(private val root: File) {
         if (!fromFolder.isNullOrEmpty()) return fromFolder
         val fromFile = displayName
             ?.substringAfterLast('/')
-            ?.removeSuffix(".zip")?.removeSuffix(".ZIP")
+            // WhatsApp and some browsers save a zip as .bin or with no extension.
+            ?.let { n -> n.substringBeforeLast('.').takeIf { n.substringAfterLast('.', "").lowercase() in setOf("zip", "bin") } ?: n }
             ?.removeSuffix("_PC")
             ?.let(::sanitize)
         if (!fromFile.isNullOrEmpty()) return fromFile

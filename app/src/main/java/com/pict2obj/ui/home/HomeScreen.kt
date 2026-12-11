@@ -86,6 +86,12 @@ fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, onOpenSettin
         }
     }
 
+    // A file shared to Pict2Obj from another app (WhatsApp "Partager", "Ouvrir avec").
+    val incoming by IncomingImport.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(incoming, uiState.importing) {
+        if (incoming != null && !uiState.importing) IncomingImport.take()?.let(viewModel::importScan)
+    }
+
     // Any file type: zips come with several MIME types depending on the app that saved them.
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::importScan)
