@@ -60,6 +60,10 @@ class ScanWriter(
         /** "camera2" (lens calibration of this frame) or "arcore". */
         intrinsicsSource: String = "arcore",
         arcoreIntrinsics: Intrinsics? = null,
+        /** Full-resolution frame time minus the ARCore frame time, in ms (null: no full-res frame). */
+        fullResOffsetMs: Double? = null,
+        /** Why no full-resolution frame was found, when the photo fell back to ARCore's image. */
+        fullResMiss: String? = null,
     ) {
         val name = "frame_%03d.jpg".format(frames.length())
         File(imagesDir, name).outputStream().use { out ->
@@ -82,6 +86,8 @@ class ScanWriter(
                 .put("timestamp_ns", timestampNs)
                 .put("capture_pass", pass)
                 .put("image_source", imageSource)
+                .apply { if (fullResOffsetMs != null) put("full_res_offset_ms", fullResOffsetMs) }
+                .apply { if (fullResMiss != null) put("full_res_miss", fullResMiss) }
                 .apply { if (camera != null) put("camera", camera) }
                 .put("intrinsics_source", intrinsicsSource)
                 .apply {
