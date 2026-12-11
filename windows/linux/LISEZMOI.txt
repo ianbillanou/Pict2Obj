@@ -1,0 +1,40 @@
+Pict2Obj PC pour Linux
+======================
+
+Rien à installer : un seul fichier, Pict2Obj-PC.
+
+Avec une fenêtre (bureau normal ou bureau à distance)
+-----------------------------------------------------
+1. Extraire l'archive Pict2Obj-PC-linux.tar.gz (clic droit > Extraire ici).
+2. Double-cliquer sur Pict2Obj-PC.
+   Si rien ne se passe : clic droit > Propriétés > Permissions > cocher « Autoriser l'exécution »,
+   ou dans un terminal ouvert dans ce dossier :
+       chmod +x Pict2Obj-PC
+       ./Pict2Obj-PC
+3. Choisir le zip du scan (bouton « Choisir un zip… », ou glisser le zip dans la fenêtre).
+   On peut aussi donner le zip directement :
+       ./Pict2Obj-PC chemin/vers/scan.zip
+
+Les résultats (objet.glb, rapport.txt, zip pour le téléphone) sont écrits dans un dossier
+« <nom du zip>_PC » à côté du zip.
+
+Sans fenêtre (SSH, ou si la fenêtre ne s'ouvre pas en bureau à distance)
+-------------------------------------------------------------------------
+    ./Pict2Obj-PC --cli scan.zip maximum
+
+Préréglages : rapide, normal, fin, maximum. Options utiles, à la suite :
+    ./Pict2Obj-PC --cli scan.zip maximum - - glb precise      forme « Carte graphique »
+    ./Pict2Obj-PC --cli scan.zip maximum - - glb - tout       tout recalculer
+La progression s'affiche dans le terminal, puis le rapport.
+Pour que le calcul continue après la déconnexion SSH :
+    nohup ./Pict2Obj-PC --cli scan.zip maximum > calcul.log 2>&1 &
+
+Carte graphique
+---------------
+La forme « Silhouettes » (par défaut) n'en a pas besoin : seul le processeur travaille.
+La forme « Carte graphique » et le splat utilisent Vulkan. Le rapport (rapport.txt) indique
+la carte utilisée, par exemple « Carte graphique : AMD Radeon 8060S Graphics (RADV STRIX_HALO) ».
+S'il indique « llvmpipe » avec un avertissement, c'est le processeur qui imite une carte
+graphique : très lent. Vérifier alors le pilote (paquet mesa-vulkan-drivers pour AMD/Intel).
+Pour voir les cartes Vulkan :
+    vulkaninfo --summary | grep deviceName

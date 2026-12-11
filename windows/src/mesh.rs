@@ -104,6 +104,26 @@ impl Solid {
 
 const MARGIN: f32 = 0.15;
 
+/// Finest voxel for a shape cut by the phone's silhouettes. Finer grids follow the cut-out
+/// noise: the surface crumples and the texture jumps from photo to photo (streaks, blurred
+/// text on the 2026-12-11 scan at 0.2 mm, clean at 0.5 mm like the phone).
+const SILHOUETTE_MIN_VOXEL: f32 = 0.0005;
+
+/// The grid resolution actually used for the shape: the setting, capped so that a voxel is never
+/// finer than `SILHOUETTE_MIN_VOXEL` when the phone's silhouettes cut the shape.
+pub fn shape_resolution(object_box: ObjectBox, resolution: usize, silhouettes: bool) -> usize {
+    if !silhouettes {
+        return resolution;
+    }
+    let e = object_box.crop_half_extents(MARGIN);
+    let size = (2.0 * e.x).max(e.y + 0.01).max(2.0 * e.z);
+    let cap = (size / SILHOUETTE_MIN_VOXEL).ceil();
+    if !(cap.is_finite() && cap >= 16.0) {
+        return resolution;
+    }
+    resolution.min(cap as usize)
+}
+
 /// Builds the full-detail surface (not simplified); `progress(fraction, label)` is called along the way. With `gaussians`
 /// (a splat), the shape comes from the splat and keeps hollows; without, it is the volume
 /// inside the phone's cut-outs (silhouettes: fast, but hollows are filled).
@@ -113,9 +133,9 @@ pub fn build_shape(
     options: &MeshOptions,
     progress: &(dyn Fn(f32, &str) + Sync),
 ) -> Result<(Mesh, Solid)> {
-    let grid = Grid::new(scan.object_box, MARGIN, options.resolution);
-    let below = outside_or_below(&grid, &scan.plane, options.cut_above_plane);
     let silhouettes = !scan.masks.is_empty();
+    let grid = Grid::new(scan.object_box, MARGIN, shape_resolution(scan.object_box, options.resolution, silhouettes));
+    let below = outside_or_below(&grid, &scan.plane, options.cut_above_plane);
     if gaussians.is_none() && !silhouettes {
         bail!(
             "Ce zip ne contient pas les détourages du téléphone. Lancer le détourage sur le téléphone \
@@ -182,7 +202,12 @@ pub fn build_shape(
         bail!("Surface de l'objet introuvable");
     }
     progress(0.85, "Lissage");
-    taubin_smooth(&mut mesh, 6);
+    // The same smoothing length in millimetres whatever the grid: a finer grid follows the
+    // noise of the cut-outs (and of their small pose errors) more closely, and a crumpled surface
+    // makes the texture jump from photo to photo (seen on the phone's scans: grid 640 at 0.2 mm
+    // gave streaks and blurred text, grid 256 at 0.5 mm did not). Diffusion grows with the
+    // square of the number of passes per voxel size.
+    taubin_smooth(&mut mesh, smoothing_passes(grid.vs));
     if let Some(alpha) = alpha.filter(|_| !silhouettes) {
         compute_normals(&mut mesh);
         snap_to_splat(&grid, &alpha, &scan.plane, options.cut_above_plane, &mut mesh);
@@ -833,6 +858,15 @@ fn neighbours(mesh: &Mesh) -> Vec<Vec<u32>> {
         l.dedup();
     });
     nbr
+}
+
+/// Taubin passes for a voxel size: 6 at 0.5 mm and above, more for finer voxels (at most 60).
+fn smoothing_passes(voxel: f32) -> usize {
+    const REFERENCE: f32 = 0.0005;
+    if !(voxel > 0.0) {
+        return 6;
+    }
+    ((6.0 * (REFERENCE / voxel).powi(2)).ceil() as usize).clamp(6, 60)
 }
 
 /// Taubin smoothing: removes the voxel steps without shrinking the object.

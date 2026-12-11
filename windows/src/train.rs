@@ -134,6 +134,9 @@ pub fn train(
         .context("Démarrage du moteur impossible")?;
     // Ok(true) = finished, Ok(false) = cancelled by the user.
     let outcome: Result<bool> = runtime.block_on(async move {
+        if let Some(line) = gpu_description().await {
+            log(line);
+        }
         let device = DEVICE.get_or_init(burn_init_setup).await.clone();
         let mut process = create_process_with_device(DataSource::Path(dataset), device, async move |_| Some(config));
         let mut splats = 0u32;
@@ -172,4 +175,28 @@ pub fn train(
         bail!("Le moteur n'a pas écrit le splat ({})", path.display());
     }
     Ok(path)
+}
+
+/// The graphics card the computation will most likely run on (the same choice as the engine's:
+/// best performance, no window), with a warning when it is a software renderer (llvmpipe,
+/// lavapipe, SwiftShader: the processor pretending to be a graphics card, very slow).
+async fn gpu_description() -> Option<String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })
+        .await
+        .ok()?;
+    let info = adapter.get_info();
+    let name = info.name.trim().to_owned();
+    let lower = name.to_lowercase();
+    let software = info.device_type == wgpu::DeviceType::Cpu || ["llvmpipe", "lavapipe", "swiftshader", "basic render"].iter().any(|s| lower.contains(s));
+    Some(if software {
+        format!(
+            "Carte graphique : {name} ({:?}) — ATTENTION : rendu logiciel par le processeur, très lent. \
+             Vérifier le pilote de la carte graphique (sous Linux : paquet mesa-vulkan-drivers).",
+            info.backend
+        )
+    } else {
+        format!("Carte graphique : {name} ({:?})", info.backend)
+    })
 }

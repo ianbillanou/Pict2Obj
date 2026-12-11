@@ -319,10 +319,16 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
         "Forme de l'objet 3D : silhouettes du téléphone + creux vus par le splat (précise)".to_owned()
     });
     let options = mesh::MeshOptions { resolution: settings.grid, target_triangles: settings.triangles, cut_above_plane: shape_cut };
+    let shape_grid = mesh::shape_resolution(scan.object_box, settings.grid, !scan.masks.is_empty());
+    if (shape_grid as f32) < 0.95 * settings.grid as f32 {
+        report.push(format!(
+            "Grille de la forme limitée à {shape_grid} (0,5 mm) : plus fin, les silhouettes rendent la surface froissée"
+        ));
+    }
     let cached_shape = store.get(cache::SHAPE, &keys.shape).and_then(|path| {
         let mesh = mesh::Mesh::from_bytes(&fs::read(&path).ok()?)?;
         let solid_bytes = fs::read(store.side_file(cache::SHAPE, "solid")?).ok()?;
-        let solid = mesh::Solid::from_bytes(&solid_bytes, scan.object_box, settings.grid)?;
+        let solid = mesh::Solid::from_bytes(&solid_bytes, scan.object_box, shape_grid)?;
         Some((mesh, solid))
     });
     let (full, solid) = match cached_shape {
@@ -382,24 +388,26 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
     let cached_tri = store.get(cache::TRIANGLES, &keys.triangles).and_then(|path| {
         let mesh = mesh::Mesh::from_bytes(&fs::read(&path).ok()?)?;
         let shifts: Vec<[f32; 2]> = serde_json::from_value(store.extra(cache::TRIANGLES, "shifts")?.clone()).ok()?;
-        Some((mesh, shifts))
+        let gains: Vec<[f32; 3]> = serde_json::from_value(store.extra(cache::TRIANGLES, "gains")?.clone()).ok()?;
+        (gains.len() == shifts.len()).then_some((mesh, shifts, gains))
     });
     let tex_frames = scan.texture_frames();
-    let (mut obj, shifts) = match cached_tri {
-        Some((mesh, shifts)) if shifts.len() == tex_frames.len() || !settings.make_glb => {
+    let (mut obj, shifts, gains) = match cached_tri {
+        Some((mesh, shifts, gains)) if shifts.len() == tex_frames.len() || !settings.make_glb => {
             reused.push("triangles et recalage des photos");
-            (mesh, shifts)
+            (mesh, shifts, gains)
         }
         _ => {
             r.at(0.75, 0.02, 0.0, "Objet 3D : forme", "Simplification".into());
             let mut obj = full;
             mesh::finish(&mut obj, options.target_triangles);
-            let shifts = if settings.make_glb {
-                align::align(&obj, &tex_frames, &scan.frames, &scan.masks, &scan.dir, align_passes(), &|f, label| {
+            let (shifts, gains) = if settings.make_glb {
+                let a = align::align(&obj, &tex_frames, &scan.frames, &scan.masks, &scan.dir, align_passes(), scan.equalize_colors, &|f, label| {
                     r.at(0.77, 0.05, f, "Objet 3D : texture", label.to_owned())
-                })?
+                })?;
+                (a.shifts, a.gains)
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
             r.check()?;
             // Without the GLB no alignment was made: do not keep the step (it would lack it).
@@ -411,17 +419,17 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
                     "triangles.bin",
                     Data::Bytes(&obj.to_bytes()),
                     t_tri.elapsed().as_secs_f32(),
-                    json!({ "shifts": shifts }),
+                    json!({ "shifts": shifts, "gains": gains }),
                 )
             {
                 store_warning.get_or_insert(w);
             }
-            (obj, shifts)
+            (obj, shifts, gains)
         }
     };
     report.push(format!(
         "Maillage : grille {} ({:.2} mm), {} triangles en {}",
-        settings.grid,
+        shape_grid,
         solid.grid.vs * 1000.0,
         obj.index.len() / 3,
         duration(t1.elapsed().as_secs_f32())
@@ -445,6 +453,10 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
         moves.sort_by(f32::total_cmp);
         if let (Some(mid), Some(max)) = (moves.get(moves.len() / 2), moves.last()) {
             report.push(format!("Recalage des photos : décalage médian {mid:.1} px, maximum {max:.1} px"));
+        }
+        if scan.equalize_colors && !gains.is_empty() {
+            let spread = gains.iter().map(|g| (g[0] + g[1] + g[2]) / 3.0).fold((f32::MAX, f32::MIN), |(lo, hi), g| (lo.min(g), hi.max(g)));
+            report.push(format!("Couleurs égalisées entre les photos : gains de {:.2} à {:.2}", spread.0, spread.1));
         }
     }
     if obj.index.len() / 3 < 2000 {
@@ -496,7 +508,10 @@ fn run_in(zip: &Path, settings: Settings, recompute_all: bool, work: &Path, r: &
     if settings.make_glb {
         let t2 = Instant::now();
         mesh::compute_normals(&mut obj);
-        let textured = texture::build(&obj, &tex_frames, &shifts, &scan.dir, settings.texture, &|f, label| {
+        let mask_of: std::collections::HashMap<&str, &scan::PhoneMask> =
+            scan.masks.iter().filter(|m| m.frame < scan.frames.len()).map(|m| (scan.frames[m.frame].file.as_str(), m)).collect();
+        let tex_masks: Vec<Option<&scan::PhoneMask>> = tex_frames.iter().map(|f| mask_of.get(f.file.as_str()).copied()).collect();
+        let textured = texture::build(&obj, &tex_frames, &shifts, &gains, &tex_masks, &scan.dir, settings.texture, &|f, label| {
             r.at(0.82, 0.13, f, "Objet 3D : texture", label.to_owned())
         })?;
         r.check()?;
@@ -597,6 +612,7 @@ fn train_splat_on_gpu(scan: &Scan, settings: Settings, work: &Path, r: &Reporter
     let pace_start: std::sync::Mutex<Option<(u32, Instant)>> = std::sync::Mutex::new(None);
     let train_dir = work.join("train");
     fs::create_dir_all(&train_dir)?;
+    let gpu_line: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     r.at(0.07, 0.58, 0.0, "Préparation de la carte graphique", "Chargement des photos…".into());
     let scene_ply = train::train(
         scan,
@@ -618,8 +634,8 @@ fn train_splat_on_gpu(scan: &Scan, settings: Settings, work: &Path, r: &Reporter
             drop(start);
             let eta = if left.is_finite() { format!(", reste ≈ {}", duration(left)) } else { String::new() };
             r.at(
-                0.03,
-                0.62,
+                0.07,
+                0.58,
                 iter as f32 / steps as f32,
                 "Splat 3D sur la carte graphique",
                 if splats > 0 {
@@ -630,8 +646,17 @@ fn train_splat_on_gpu(scan: &Scan, settings: Settings, work: &Path, r: &Reporter
             );
             !r.cancel.load(Ordering::Relaxed)
         },
-        |line| r.at(0.07, 0.58, 0.0, "Splat 3D sur la carte graphique", line),
-    )?;
+        |line| {
+            if line.starts_with("Carte graphique") {
+                *gpu_line.lock().unwrap_or_else(|e| e.into_inner()) = Some(line.clone());
+            }
+            r.at(0.07, 0.58, 0.0, "Splat 3D sur la carte graphique", line)
+        },
+    );
+    if let Some(line) = gpu_line.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        report.push(line);
+    }
+    let scene_ply = scene_ply?;
     report.push(format!(
         "Splat : {} itérations à {} px en {}{}",
         steps,

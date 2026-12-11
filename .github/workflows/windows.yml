@@ -65,14 +65,60 @@ jobs:
         with:
           name: Pict2Obj-PC-exe
           path: Pict2Obj-PC.exe
-      - name: Publish release (main only)
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+  # Same app for Linux (built on an older Ubuntu so that it runs on most distributions).
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch Brush sources
+        run: tools/build_windows.sh prepare
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: build/brush-src -> target
+          cache-on-failure: true
+          key: pc-linux-release
+      - name: Build Pict2Obj-PC
+        working-directory: build/brush-src
+        run: cargo build --release -p pict2obj-pc
+      - name: Package
+        run: |
+          mkdir -p Pict2Obj-PC-linux
+          cp build/brush-src/target/release/Pict2Obj-PC Pict2Obj-PC-linux/
+          cp windows/linux/LISEZMOI.txt Pict2Obj-PC-linux/
+          chmod +x Pict2Obj-PC-linux/Pict2Obj-PC
+          tar czf Pict2Obj-PC-linux.tar.gz Pict2Obj-PC-linux
+          ldd Pict2Obj-PC-linux/Pict2Obj-PC
+          ls -la Pict2Obj-PC-linux.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pict2Obj-PC-linux
+          path: Pict2Obj-PC-linux.tar.gz
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pict2Obj-PC-exe
+      - uses: actions/download-artifact@v4
+        with:
+          name: Pict2Obj-PC-linux
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: pc-${{ github.run_number }}
-          name: Pict2Obj PC (Windows) ${{ github.run_number }}
+          name: Pict2Obj PC (Windows et Linux) ${{ github.run_number }}
           make_latest: false
-          files: Pict2Obj-PC.exe
+          files: |
+            Pict2Obj-PC.exe
+            Pict2Obj-PC-linux.tar.gz
           body: |
-            Appli Windows : télécharger Pict2Obj-PC.exe, double-cliquer (pas d'installation).
+            Windows : télécharger Pict2Obj-PC.exe, double-cliquer (pas d'installation).
             Si Windows affiche « Windows a protégé votre ordinateur » : Informations complémentaires → Exécuter quand même.
+
+            Linux : télécharger Pict2Obj-PC-linux.tar.gz, l'extraire, puis double-cliquer Pict2Obj-PC
+            (ou dans un terminal : ./Pict2Obj-PC). Mode d'emploi dans LISEZMOI.txt.
