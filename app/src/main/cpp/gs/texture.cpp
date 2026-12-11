@@ -59,13 +59,17 @@ View reduceView(const View& v, int maxSide) {
     return out;
 }
 
-std::vector<std::pair<float, float>> alignViews(const Mesh& mesh, const std::vector<View>& views, int iterations, int threads) {
-    const int nv = static_cast<int>(views.size());
-    std::vector<std::pair<float, float>> shift(nv, {0.f, 0.f});
-    const size_t tris = mesh.index.size() / 3;
-    if (nv < 2 || tris == 0 || iterations <= 0) return shift;
+namespace {
+// A mesh surface sample seen by one view: where (view pixels) and how well (frontal = 1).
+struct Seen { int point; float u, v, weight; };
 
-    // Surface samples: centroid of every triangle (stride keeps the cost bounded).
+// Surface samples (one per triangle centroid, strided to at most ~60k) and, for every view, the
+// samples it sees: in front, facing it, not hidden, inside its mask. Returns the sample count.
+int seenSamples(const Mesh& mesh, const std::vector<View>& views, int threads, std::vector<std::vector<Seen>>& seen) {
+    const int nv = static_cast<int>(views.size());
+    seen.assign(nv, {});
+    const size_t tris = mesh.index.size() / 3;
+    if (tris == 0) return 0;
     const size_t stride = std::max<size_t>(1, tris / 60000);
     std::vector<Vec3> point, normal;
     for (size_t t = 0; t < tris; t += stride) {
@@ -78,14 +82,10 @@ std::vector<std::pair<float, float>> alignViews(const Mesh& mesh, const std::vec
         normal.push_back(normalize(n));
     }
     const int np = static_cast<int>(point.size());
-    if (np == 0) return shift;
-
-    // Which samples each view sees (in front, facing it, not hidden, inside its mask), and how well.
-    struct Seen { int point; float u, v, weight; };
-    std::vector<std::vector<Seen>> seen(nv);
+    if (np == 0) return 0;
     parallelFor(nv, threads, 1, [&](int vi, int) {
         const View& v = views[vi];
-        if (v.cam.width < 8 || v.cam.height < 8) return;
+        if (v.cam.width < 8 || v.cam.height < 8 || v.rgb.empty()) return;
         const int depthSize = std::max(64, std::min(512, v.cam.width / 2));
         const std::vector<float> depth = depthMap(mesh, v.cam, depthSize);
         const float ds = static_cast<float>(depthSize) / v.cam.width;
@@ -104,6 +104,17 @@ std::vector<std::pair<float, float>> alignViews(const Mesh& mesh, const std::vec
             seen[vi].push_back({p, u, w, f2 * f2});
         }
     });
+    return np;
+}
+}  // namespace
+
+std::vector<std::pair<float, float>> alignViews(const Mesh& mesh, const std::vector<View>& views, int iterations, int threads) {
+    const int nv = static_cast<int>(views.size());
+    std::vector<std::pair<float, float>> shift(nv, {0.f, 0.f});
+    if (nv < 2 || mesh.index.empty() || iterations <= 0) return shift;
+    std::vector<std::vector<Seen>> seen;
+    const int np = seenSamples(mesh, views, threads, seen);
+    if (np == 0) return shift;
 
     std::vector<float> sum(static_cast<size_t>(np) * 3), weight(np);
     for (int it = 0; it < iterations; ++it) {
@@ -166,6 +177,107 @@ std::vector<std::pair<float, float>> alignViews(const Mesh& mesh, const std::vec
         shift.swap(next);
     }
     return shift;
+}
+
+std::vector<std::array<float, 3>> colorGains(const Mesh& mesh, const std::vector<View>& views, int threads) {
+    const int nv = static_cast<int>(views.size());
+    std::vector<std::array<float, 3>> gain(nv, {1.f, 1.f, 1.f});
+    if (nv < 2 || mesh.index.empty()) return gain;
+    std::vector<std::vector<Seen>> seen;
+    const int np = seenSamples(mesh, views, threads, seen);
+    if (np == 0) return gain;
+
+    // Each view's own colour at its samples, read once.
+    struct Own { int point; float weight; float rgb[3]; };
+    std::vector<std::vector<Own>> own(nv);
+    for (int vi = 0; vi < nv; ++vi) {
+        own[vi].reserve(seen[vi].size());
+        for (const Seen& s : seen[vi]) {
+            Own o{s.point, s.weight, {0, 0, 0}};
+            sampleColor(views[vi], s.u, s.v, o.rgb);
+            own[vi].push_back(o);
+        }
+        std::vector<Seen>().swap(seen[vi]);
+    }
+
+    // Robust fit: every view's gain is the weighted median, per channel, of (consensus of the
+    // other views / own colour) over the samples it shares with them. Dark and clipped values
+    // are left out (no reliable ratio), and the median shrugs off highlights and misalignment.
+    constexpr float kLow = 12.f, kHigh = 245.f;
+    constexpr int kBins = 400;          // log ratio histogram over [-1, 1]
+    constexpr float kLogRange = 1.f;
+    constexpr size_t kMinSamples = 200;
+    std::vector<char> valid(nv, 0);
+    std::vector<float> sum(static_cast<size_t>(np) * 3), weight(static_cast<size_t>(np) * 3);
+    for (int it = 0; it < 5; ++it) {
+        std::fill(sum.begin(), sum.end(), 0.f);
+        std::fill(weight.begin(), weight.end(), 0.f);
+        for (int vi = 0; vi < nv; ++vi)
+            for (const Own& o : own[vi])
+                for (int c = 0; c < 3; ++c) {
+                    if (o.rgb[c] < kLow || o.rgb[c] > kHigh) continue;
+                    sum[o.point * 3 + c] += o.weight * gain[vi][c] * o.rgb[c];
+                    weight[o.point * 3 + c] += o.weight;
+                }
+        std::vector<std::array<float, 3>> next = gain;
+        parallelFor(nv, threads, 1, [&](int vi, int) {
+            valid[vi] = 0;
+            float fitted[3];
+            for (int c = 0; c < 3; ++c) {
+                std::vector<float> hist(kBins, 0.f);
+                double total = 0;
+                size_t count = 0;
+                for (const Own& o : own[vi]) {
+                    const float x = o.rgb[c];
+                    if (x < kLow || x > kHigh) continue;
+                    const size_t k = static_cast<size_t>(o.point) * 3 + c;
+                    const float others = weight[k] - o.weight;
+                    if (others <= 1e-6f) continue;
+                    const float target = (sum[k] - o.weight * gain[vi][c] * x) / others;
+                    if (!(target > 1.f)) continue;
+                    const float r = std::log(target / x);
+                    if (!std::isfinite(r)) continue;
+                    const int bin = static_cast<int>((r + kLogRange) / (2 * kLogRange) * kBins);
+                    if (bin < 0 || bin >= kBins) continue;
+                    hist[bin] += o.weight;
+                    total += o.weight;
+                    ++count;
+                }
+                if (count < kMinSamples || total <= 0) return;  // too little overlap: view kept as it is
+                double acc = 0;
+                int bin = 0;
+                while (bin < kBins - 1 && acc + hist[bin] < 0.5 * total) acc += hist[bin++];
+                const float r = (bin + 0.5f) / kBins * 2 * kLogRange - kLogRange;
+                fitted[c] = std::max(0.5f, std::min(2.f, std::exp(r)));
+            }
+            for (int c = 0; c < 3; ++c) next[vi][c] = fitted[c];
+            valid[vi] = 1;
+        });
+        // Overall level and white balance: the geometric mean of the views that could be fitted.
+        for (int c = 0; c < 3; ++c) {
+            double logSum = 0;
+            int n = 0;
+            for (int vi = 0; vi < nv; ++vi)
+                if (valid[vi]) {
+                    logSum += std::log(next[vi][c]);
+                    ++n;
+                }
+            const float norm = n > 0 ? static_cast<float>(std::exp(-logSum / n)) : 1.f;
+            for (int vi = 0; vi < nv; ++vi)
+                gain[vi][c] = valid[vi] ? std::max(0.5f, std::min(2.f, next[vi][c] * norm)) : 1.f;
+        }
+    }
+    return gain;
+}
+
+void applyGains(View& view, const std::array<float, 3>& gain) {
+    uint8_t lut[3][256];
+    for (int c = 0; c < 3; ++c) {
+        const float g = std::isfinite(gain[c]) ? gain[c] : 1.f;
+        for (int x = 0; x < 256; ++x) lut[c][x] = static_cast<uint8_t>(std::min(255.f, std::max(0.f, x * g + 0.5f)));
+    }
+    for (size_t i = 0; i + 2 < view.rgb.size(); i += 3)
+        for (int c = 0; c < 3; ++c) view.rgb[i + c] = lut[c][view.rgb[i + c]];
 }
 
 Texturer::Texturer(const Mesh& mesh, int maxAtlas, int threads, float sharpness)

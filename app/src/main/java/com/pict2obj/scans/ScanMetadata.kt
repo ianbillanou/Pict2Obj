@@ -47,6 +47,8 @@ data class ScanMetadata(
     val worldFromSheet: FloatArray? = null,
     /** Printed sheet: 1 = ten markers (first version), 2 = full-page ChArUco board. */
     val sheetLayout: Int = 1,
+    /** Even out brightness and colour between the photos in the texture (capture setting). */
+    val equalizeColors: Boolean = true,
 ) {
     val boxCenter: FloatArray get() = box.center(boxBase)
 
@@ -71,6 +73,8 @@ data class ScanMetadata(
             }
             // Scans made before the second sheet carry no layout: they used the first one.
             val sheetLayout = sheetJson?.optInt("layout", 1)?.takeIf { it == 1 || it == 2 } ?: 1
+            // Absent in older scans: harmless there (gains stay near 1 when the exposure was fixed).
+            val equalizeColors = root.getJSONObject("pict2obj").optBoolean("equalize_colors", true)
             val framesJson = root.getJSONArray("frames")
             val frames = (0 until framesJson.length()).mapNotNull { i ->
                 val f = framesJson.getJSONObject(i)
@@ -90,7 +94,7 @@ data class ScanMetadata(
                     closeUp = f.optString("capture_pass") == "close",
                 )
             }.filter { it.image.exists() }
-            return ScanMetadata(box, FloatArray(3) { base.getDouble(it).toFloat() }, frames, worldFromSheet, sheetLayout)
+            return ScanMetadata(box, FloatArray(3) { base.getDouble(it).toFloat() }, frames, worldFromSheet, sheetLayout, equalizeColors)
         }
     }
 }
