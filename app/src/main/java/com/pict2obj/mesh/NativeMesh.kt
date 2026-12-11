@@ -14,7 +14,9 @@ object NativeMesh {
      * texture (0 = none); [sharpness]: 0 blends the photos, > 0 favours the best photo per triangle;
      * [equalizeColors]: evens out brightness and colour between the photos before painting;
      * [detailWeight]: with the best-photo painting, how much the photo showing a spot with the most
-     * pixels (closest) is preferred over the most frontal one (0 = not at all).
+     * pixels (closest) is preferred over the most frontal one (0 = not at all);
+     * [hollows]: carves the silhouette shape where depth measured between neighbouring photos shows
+     * a hollow (bowl, inside of a box). Slower.
      */
     data class MeshOptions(
         val resolution: Int,
@@ -22,6 +24,7 @@ object NativeMesh {
         val sharpness: Float,
         val equalizeColors: Boolean = false,
         val detailWeight: Float = 0f,
+        val hollows: Boolean = false,
     )
 
     /** A full-size cut-out view (JPEG + PNG mask) used for the photo texture. */
@@ -61,6 +64,7 @@ object NativeMesh {
                 options.sharpness,
                 if (options.equalizeColors) 1f else 0f,
                 options.detailWeight,
+                if (options.hollows) 1f else 0f,
             ),
             glb.path,
             photos?.path,

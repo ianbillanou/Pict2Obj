@@ -18,6 +18,15 @@ enum class MeshGrid(val resolution: Int) {
     VeryFine(320),
 }
 
+/** How the 3D object's shape is found. */
+enum class MeshShape {
+    /** From the silhouettes only: reliable, but hollows (bowl, inside of a box) come out filled. */
+    Silhouettes,
+
+    /** Silhouettes, then carved where the depth measured between neighbouring photos shows a hollow. */
+    Hollows,
+}
+
 /** How the texture is painted from the photos. */
 enum class TexturePainting(val sharpness: Float) {
     /** Average of the photos facing each spot: smooth, a bit soft. */
@@ -34,6 +43,7 @@ object ReconSettings {
     private const val KEY_ALIGN = "align_photos"
     private const val KEY_PAINTING = "texture_painting"
     private const val KEY_GRID = "mesh_grid"
+    private const val KEY_SHAPE = "mesh_shape"
 
     /** Line the photos up with each other before painting the texture (removes doubled edges). */
     fun alignPhotos(context: Context): Boolean = prefs(context).getBoolean(KEY_ALIGN, true)
@@ -49,6 +59,10 @@ object ReconSettings {
     fun grid(context: Context): MeshGrid = enumPref(context, KEY_GRID, MeshGrid.Normal)
 
     fun setGrid(context: Context, value: MeshGrid) = putEnum(context, KEY_GRID, value)
+
+    fun shape(context: Context): MeshShape = enumPref(context, KEY_SHAPE, MeshShape.Silhouettes)
+
+    fun setShape(context: Context, value: MeshShape) = putEnum(context, KEY_SHAPE, value)
 
     private inline fun <reified E : Enum<E>> enumPref(context: Context, key: String, default: E): E {
         val name = prefs(context).getString(key, null)

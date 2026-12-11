@@ -1,5 +1,6 @@
 #include "mesh.h"
 #include "meshutil.h"
+#include "depth.h"
 
 #include <algorithm>
 #include <atomic>
@@ -64,13 +65,14 @@ void computeNormals(Mesh& m) {
 std::vector<float> surfaceDepth(const SurfacePoints& sp, const Camera& cam, int size) {
     std::vector<float> depth(static_cast<size_t>(size) * size, std::numeric_limits<float>::infinity());
     if (cam.width <= 0) return depth;
-    const float s = static_cast<float>(size) / cam.width;
-    const float focal = std::sqrt(std::fabs(cam.A[0] * cam.A[4] - cam.A[1] * cam.A[3])) * s;
+    if (cam.height <= 0) return depth;
+    const float s = static_cast<float>(size) / cam.width, sy = static_cast<float>(size) / cam.height;
+    const float focal = std::sqrt(std::fabs(cam.A[0] * cam.A[4] - cam.A[1] * cam.A[3])) * std::max(s, sy);
     for (size_t g = 0; g < sp.center.size(); ++g) {
         float u, v, z;
         if (!projectPoint(cam, sp.center[g], u, v, z) || !std::isfinite(u) || !std::isfinite(v)) continue;
         u *= s;
-        v *= s;
+        v *= sy;
         const float r = std::min(4.f, std::max(0.75f, focal * sp.radius[g] / z));
         const int x0 = std::max(0, static_cast<int>(std::floor(u - r))), x1 = std::min(size - 1, static_cast<int>(std::ceil(u + r)));
         const int y0 = std::max(0, static_cast<int>(std::floor(v - r))), y1 = std::min(size - 1, static_cast<int>(std::ceil(v + r)));
@@ -85,15 +87,15 @@ std::vector<float> surfaceDepth(const SurfacePoints& sp, const Camera& cam, int 
     return depth;
 }
 
-void carveBySurface(std::vector<float>& field, int N, Vec3 origin, float cell, const std::vector<View>& views,
-                    const SurfacePoints& sp, int threads) {
-    const int size = 256;
-    std::vector<std::vector<float>> depths(views.size());
-    parallelFor(static_cast<int>(views.size()), threads, 1, [&](int vi, int) {
-        depths[vi] = surfaceDepth(sp, views[vi].cam, size);
-    });
+// Carves the hull with per-view depth maps (size × size, camera z, +inf = unknown): a voxel is
+// free space when enough views see a surface clearly behind it. With `occludedAbstain`, a view
+// whose surface lies in front of the voxel says nothing (multi-view depth, which only measures
+// what is visible); otherwise it counts against carving (splat surface, conservative).
+void carveByDepth(std::vector<float>& field, int N, Vec3 origin, float cell, const std::vector<View>& views,
+                  const std::vector<std::vector<float>>& depths, int size, bool occludedAbstain, int minFree, int threads) {
+    if (depths.size() != views.size() || size <= 0 || field.size() != static_cast<size_t>(N) * N * N) return;
     const float margin = 2.5f * cell + 0.002f;
-    std::vector<float> carved = field;
+    std::vector<uint8_t> candidate(field.size(), 0);
     parallelFor(N * N * N, threads, 512, [&](int idx, int) {
         if (field[idx] <= 0.5f) return;
         const int i = idx % N, j = (idx / N) % N, k = idx / (N * N);
@@ -101,22 +103,181 @@ void carveBySurface(std::vector<float>& field, int N, Vec3 origin, float cell, c
         int free = 0, observed = 0;
         for (size_t vi = 0; vi < views.size(); ++vi) {
             const Camera& cam = views[vi].cam;
+            if (depths[vi].size() != static_cast<size_t>(size) * size || cam.width <= 0 || cam.height <= 0) continue;
             float u, w, z;
-            if (cam.width <= 0 || !projectPoint(cam, q, u, w, z) || !std::isfinite(u) || !std::isfinite(w)) continue;
-            const float s = static_cast<float>(size) / cam.width;
-            const int x = static_cast<int>(u * s), y = static_cast<int>(w * s);
-            if (x < 0 || y < 0 || x >= size || y >= size) continue;
-            const float d = depths[vi][static_cast<size_t>(y) * size + x];
+            if (!projectPoint(cam, q, u, w, z) || !std::isfinite(u) || !std::isfinite(w)) continue;
+            const float fx = (u + 0.5f) * size / cam.width, fy = (w + 0.5f) * size / cam.height;
+            if (!(fx >= 0.f && fy >= 0.f && fx < size && fy < size)) continue;
+            const float d = depths[vi][static_cast<size_t>(fy) * size + static_cast<size_t>(fx)];
             if (!std::isfinite(d)) continue;
+            if (occludedAbstain && z > d + margin) continue;
             ++observed;
             if (z < d - margin) ++free;
         }
         // Several views agree that the surface is behind this point: it is empty space.
-        if (free >= 3 && free * 2 >= observed) carved[idx] = 0.f;
+        if (free >= minFree && (occludedAbstain ? free * 2 > observed : free * 2 >= observed)) candidate[idx] = 1;
     });
-    field.swap(carved);
+    if (!occludedAbstain) {
+        long long removed = 0;
+        for (size_t i = 0; i < field.size(); ++i)
+            if (candidate[i]) {
+                field[i] = 0.f;
+                ++removed;
+            }
+        std::fprintf(stderr, "carve by depth: %lld voxels removed\n", removed);
+        return;
+    }
+    // Only open space reachable from outside is carved: a wrong depth deep inside the object
+    // cannot punch a bubble or a tunnel, the carving has to grow in from the hull's surface.
+    std::vector<int> queue;
+    auto empty = [&](int i, int j, int k) {
+        if (i < 0 || j < 0 || k < 0 || i >= N || j >= N || k >= N) return true;
+        return field[i + j * N + k * N * N] <= 0.5f;
+    };
+    for (int idx = 0; idx < N * N * N; ++idx) {
+        if (!candidate[idx]) continue;
+        const int i = idx % N, j = (idx / N) % N, k = idx / (N * N);
+        if (empty(i - 1, j, k) || empty(i + 1, j, k) || empty(i, j - 1, k) || empty(i, j + 1, k) || empty(i, j, k - 1) ||
+            empty(i, j, k + 1)) {
+            candidate[idx] = 2;
+            queue.push_back(idx);
+        }
+    }
+    for (size_t head = 0; head < queue.size(); ++head) {
+        const int idx = queue[head];
+        const int i = idx % N, j = (idx / N) % N, k = idx / (N * N);
+        const int nb[6][3] = {{i - 1, j, k}, {i + 1, j, k}, {i, j - 1, k}, {i, j + 1, k}, {i, j, k - 1}, {i, j, k + 1}};
+        for (const auto& c : nb) {
+            if (c[0] < 0 || c[1] < 0 || c[2] < 0 || c[0] >= N || c[1] >= N || c[2] >= N) continue;
+            const int n = c[0] + c[1] * N + c[2] * N * N;
+            if (candidate[n] == 1) {
+                candidate[n] = 2;
+                queue.push_back(n);
+            }
+        }
+    }
+    for (int idx : queue) field[idx] = 0.f;
+    std::fprintf(stderr, "carve by depth: %zu voxels removed\n", queue.size());
 }
 
+void carveBySurface(std::vector<float>& field, int N, Vec3 origin, float cell, const std::vector<View>& views,
+                    const SurfacePoints& sp, int threads) {
+    const int size = 256;
+    std::vector<std::vector<float>> depths(views.size());
+    parallelFor(static_cast<int>(views.size()), threads, 1, [&](int vi, int) {
+        depths[vi] = surfaceDepth(sp, views[vi].cam, size);
+    });
+    carveByDepth(field, N, origin, cell, views, depths, size, false, 3, threads);
+}
+
+// Hollows the hull where the photos show a surface behind it (multi-view plane sweep).
+// Memory: a few bytes per voxel on top of the field (the grid can be 320³ on a phone).
+void carveByMultiView(std::vector<float>& field, int N, Vec3 origin, float cell, float radius,
+                      const std::vector<View>& views, int threads) {
+    const int size = 256;
+    const int total = N * N * N;
+    if (N < 3 || field.size() != static_cast<size_t>(total)) return;
+    // The hull before carving, quantised: enough to restore a voxel's level for surface nets.
+    std::vector<uint8_t> hull(total);
+    for (int i = 0; i < total; ++i) hull[i] = static_cast<uint8_t>(std::lround(std::clamp(field[i], 0.f, 1.f) * 255.f));
+    auto inHull = [&](int idx) { return hull[idx] > 127; };
+    auto restore = [&](int idx) { field[idx] = hull[idx] / 255.f; };
+    for (int pass = 0; pass < 2; ++pass) {
+        DepthStats stats;
+        std::vector<std::vector<float>> depths;
+        {
+            std::vector<uint8_t> occupied(total);
+            for (int i = 0; i < total; ++i) occupied[i] = field[i] > 0.5f;
+            depths = multiViewDepth(views, occupied, N, origin, cell, 0.6f * radius, size, threads, &stats);
+        }
+        std::fprintf(stderr, "multi-view depth pass %d: %lld matched, %lld confirmed, %lld behind the hull\n", pass,
+                     stats.raw, stats.measured, stats.deeper);
+        if (stats.deeper == 0) break;
+        // Six photos at least: on solid objects, a few wrong depths agree by chance.
+        carveByDepth(field, N, origin, cell, views, depths, size, true, 6, threads);
+    }
+    // Fill pits: a carved voxel with most of its neighbours solid was a speck of depth noise.
+    for (int iter = 0; iter < 2; ++iter) {
+        std::vector<int> fill;
+        for (int idx = 0; idx < total; ++idx) {
+            if (!inHull(idx) || field[idx] > 0.5f) continue;
+            const int i = idx % N, j = (idx / N) % N, k = idx / (N * N);
+            if (i == 0 || j == 0 || k == 0 || i == N - 1 || j == N - 1 || k == N - 1) continue;
+            const int solid = (field[idx - 1] > 0.5f) + (field[idx + 1] > 0.5f) + (field[idx - N] > 0.5f) +
+                              (field[idx + N] > 0.5f) + (field[idx - N * N] > 0.5f) + (field[idx + N * N] > 0.5f);
+            if (solid >= 4) fill.push_back(idx);
+        }
+        for (int idx : fill) restore(idx);
+        if (fill.empty()) break;
+    }
+    // Keep only real hollows: a carved region must reach some depth below the hull's surface
+    // somewhere. Shallow pits are depth noise (pose error, plain surfaces) on a solid object.
+    const int minDepth = std::min(250, std::max(5, static_cast<int>(std::ceil(0.012f / cell))));
+    auto neighbours = [N](int idx, int* out) {
+        const int i = idx % N, j = (idx / N) % N, k = idx / (N * N);
+        int n = 0;
+        if (i > 0) out[n++] = idx - 1;
+        if (i < N - 1) out[n++] = idx + 1;
+        if (j > 0) out[n++] = idx - N;
+        if (j < N - 1) out[n++] = idx + N;
+        if (k > 0) out[n++] = idx - N * N;
+        if (k < N - 1) out[n++] = idx + N * N;
+        return n;
+    };
+    int nb[6];
+    // Voxel steps into the hull from its outside, saturated at minDepth (255 = not reached).
+    std::vector<uint8_t> dist(total, 255);
+    std::vector<int> queue;
+    for (int idx = 0; idx < total; ++idx) {
+        if (inHull(idx)) continue;
+        dist[idx] = 0;
+        const int n = neighbours(idx, nb);
+        for (int c = 0; c < n; ++c)
+            if (inHull(nb[c])) {
+                queue.push_back(idx);
+                break;
+            }
+    }
+    for (size_t head = 0; head < queue.size(); ++head) {
+        const int idx = queue[head];
+        if (dist[idx] >= minDepth) continue;
+        const int n = neighbours(idx, nb);
+        for (int c = 0; c < n; ++c)
+            if (dist[nb[c]] == 255) {
+                dist[nb[c]] = static_cast<uint8_t>(dist[idx] + 1);
+                queue.push_back(nb[c]);
+            }
+    }
+    std::vector<uint8_t> seen(total, 0);
+    long long kept = 0, restored = 0;
+    for (int start = 0; start < total; ++start) {
+        if (seen[start] || !inHull(start) || field[start] > 0.5f) continue;
+        // One carved region: its voxels, and how deep it goes.
+        queue.clear();
+        queue.push_back(start);
+        seen[start] = 1;
+        bool deep = false;
+        for (size_t head = 0; head < queue.size(); ++head) {
+            const int idx = queue[head];
+            if (dist[idx] >= minDepth) deep = true;
+            const int n = neighbours(idx, nb);
+            for (int c = 0; c < n; ++c) {
+                const int q = nb[c];
+                if (!seen[q] && inHull(q) && field[q] <= 0.5f) {
+                    seen[q] = 1;
+                    queue.push_back(q);
+                }
+            }
+        }
+        if (deep) {
+            kept += static_cast<long long>(queue.size());
+        } else {
+            for (int idx : queue) restore(idx);
+            restored += static_cast<long long>(queue.size());
+        }
+    }
+    std::fprintf(stderr, "hollows: %lld voxels kept, %lld shallow ones restored\n", kept, restored);
+}
 
 // Coverage of each view by an occupancy grid, at size × size pixels: every occupied voxel marks
 // its projected footprint.
@@ -407,6 +568,8 @@ Mesh buildMesh(const std::vector<View>& inputViews, const MeshParams& params, in
     // 1b. Optional carving by the splat surface: a voxel is free space when, in enough views,
     // the splat's nearest surface along the pixel's ray lies clearly behind it.
     if (p.surface && !p.surface->center.empty() && !views.empty()) carveBySurface(field, N, origin, cell, views, *p.surface, threads);
+    // 1c. Optional hollows from multi-view depth, on the original photos and masks.
+    if (p.multiView && inputViews.size() >= 3) carveByMultiView(field, N, origin, cell, p.radius, inputViews, threads);
     closedViews.clear();
     closedViews.shrink_to_fit();  // the colour pass below uses the original views
 

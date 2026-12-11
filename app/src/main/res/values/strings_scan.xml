@@ -47,6 +47,7 @@
     <string name="object_mode_photo_outdated">Le détourage a été refait après cet objet : le rendu photo n\'est plus disponible pour lui. Crée un nouvel objet pour l\'avoir.</string>
     <string name="object_texture_standard">texture standard</string>
     <string name="object_texture_high">texture haute</string>
+    <string name="object_shape_hollows">avec creux</string>
     <string name="object_grid_normal">grille normale</string>
     <string name="object_grid_fine">grille fine</string>
     <string name="object_grid_very_fine">grille très fine</string>
