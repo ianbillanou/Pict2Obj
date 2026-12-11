@@ -17,7 +17,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** Step 3: builds the object's textured mesh from the cut-out views, as a GLB file. */
 class MeshBuilder {
@@ -43,9 +45,9 @@ class MeshBuilder {
         val studio = requireNotNull(StudioViews.readOrNull(scanDir)) { "Cut-out views missing" }
         val framesByIndex = meta.frames.associateBy { it.index }
         val dir = StudioViews.directory(scanDir)
-        val pixels = mutableListOf<IntArray>()
-        val cameras = mutableListOf<SplatCamera>()
+        val shapeViews = mutableListOf<NativeMesh.TextureView>()
         val closeUps = mutableListOf<Boolean>()
+        val shapeChoice = shapeSubset(studio.views, MAX_SHAPE_VIEWS)
         val textureViews = mutableListOf<NativeMesh.TextureView>()
         // The cut-out view behind each texture view, for photos.json.
         val photoViews = mutableListOf<Pair<StudioView, SplatCamera>>()
@@ -59,23 +61,25 @@ class MeshBuilder {
             val frame = framesByIndex[view.frameIndex] ?: return@forEach
             val image = File(dir, view.image)
             val mask = File(dir, view.mask)
-            val argb = loadView(image, mask) ?: return@forEach
-            pixels += argb
-            cameras += SplatCamera.forStudioView(frame, view, studio.size, SIZE)
-            closeUps += view.closeUp
+            if (!image.isFile || !mask.isFile) return@forEach
+            val studioCamera = SplatCamera.forStudioView(frame, view, studio.size, studio.size)
+            if (view in shapeChoice) {
+                shapeViews += NativeMesh.TextureView(image, mask, studioCamera)
+                closeUps += view.closeUp
+            }
             val sharp = if (texture.viewSize > studio.size) {
                 sharpView(frame, view, studio.size, texture.viewSize, image, mask, sharpDir)
             } else {
                 null
             }
-            val studioCamera = SplatCamera.forStudioView(frame, view, studio.size, studio.size)
             textureViews += sharp ?: NativeMesh.TextureView(image, mask, studioCamera)
             photoViews += view to studioCamera
         }
-        check(pixels.size >= 3) { "Not enough views" }
+        check(shapeViews.size >= 3) { "Not enough views" }
+        DebugReport.event(scanDir, "3D object: ${shapeViews.size} views for the shape, ${textureViews.size} for the texture")
         try {
             val vertices = NativeMesh.build(
-                pixels, cameras, closeUps, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1],
+                shapeViews, closeUps, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1],
                 texture.atlasSize, scanOptions, glb, photosText,
             )
             check(vertices > 0) { "Mesh is empty" }
@@ -152,24 +156,63 @@ class MeshBuilder {
         return NativeMesh.TextureView(imageFile, maskFile, SplatCamera.forStudioView(frame, view, viewSize, size))
     }
 
-    private fun loadView(image: File, mask: File): IntArray? {
-        val options = BitmapFactory.Options().apply { inSampleSize = 2 }
-        val rgb = BitmapFactory.decodeFile(image.path, options) ?: return null
-        val alpha = BitmapFactory.decodeFile(mask.path, options) ?: return null
-        val rgbS = if (rgb.width == SIZE) rgb else Bitmap.createScaledBitmap(rgb, SIZE, SIZE, true)
-        val alphaS = if (alpha.width == SIZE) alpha else Bitmap.createScaledBitmap(alpha, SIZE, SIZE, true)
-        val out = IntArray(SIZE * SIZE)
-        val a = IntArray(SIZE * SIZE)
-        rgbS.getPixels(out, 0, SIZE, 0, 0, SIZE, SIZE)
-        alphaS.getPixels(a, 0, SIZE, 0, 0, SIZE, SIZE)
-        for (i in out.indices) out[i] = (out[i] and 0xFFFFFF) or (a[i] and 0xFF000000.toInt())
-        listOf(rgb, alpha, rgbS, alphaS).distinct().forEach(Bitmap::recycle)
-        return out
+    /**
+     * The views the shape is computed from: all of them up to [max]; past that, overall views (they
+     * carry the silhouette) and close-ups (up to [CLOSE_UP_SHARE]), each spread over the viewing
+     * directions (farthest first). The texture still uses every view, one at a time.
+     */
+    private fun shapeSubset(views: List<StudioView>, max: Int): Set<StudioView> {
+        if (views.size <= max) return views.toSet()
+        fun direction(v: StudioView): FloatArray {
+            val az = Math.toRadians(v.azimuthDeg.toDouble())
+            val el = Math.toRadians(v.elevationDeg.toDouble())
+            return floatArrayOf((cos(el) * sin(az)).toFloat(), sin(el).toFloat(), (cos(el) * cos(az)).toFloat())
+        }
+        val overviews = views.filter { !it.closeUp }
+        val closeUps = views.filter { it.closeUp }
+        val chosen = mutableListOf<StudioView>()
+        // Farthest-point sampling on the viewing direction, starting from what is already chosen.
+        fun pick(pool: List<StudioView>, count: Int) {
+            if (count <= 0 || pool.isEmpty()) return
+            val dirs = pool.map(::direction)
+            val best = FloatArray(pool.size) { Float.MAX_VALUE }
+            fun update(d: FloatArray) {
+                for (i in pool.indices) {
+                    val e = dirs[i]
+                    val dx = e[0] - d[0]
+                    val dy = e[1] - d[1]
+                    val dz = e[2] - d[2]
+                    best[i] = minOf(best[i], dx * dx + dy * dy + dz * dz)
+                }
+            }
+            chosen.forEach { update(direction(it)) }
+            val taken = BooleanArray(pool.size)
+            repeat(minOf(count, pool.size)) {
+                var index = -1
+                for (i in pool.indices) {
+                    if (taken[i]) continue
+                    if (index < 0 || best[i] > best[index]) index = i
+                }
+                if (index < 0) return
+                taken[index] = true
+                chosen += pool[index]
+                update(dirs[index])
+            }
+        }
+        // Overall views first, but some room is kept for close-ups (they show hollows from near).
+        val closeUpRoom = minOf(closeUps.size, (max * CLOSE_UP_SHARE).toInt())
+        pick(overviews, max - closeUpRoom)
+        pick(closeUps, max - chosen.size)
+        return chosen.toSet()
     }
 
     companion object {
         val DEFAULT_OPTIONS = NativeMesh.MeshOptions(resolution = 192, alignPasses = 0, sharpness = 0f)
         private const val SIZE = 512
+
+        // Shape views kept in memory at once (512² each): a long scan can hold 500 photos.
+        private const val MAX_SHAPE_VIEWS = 160
+        private const val CLOSE_UP_SHARE = 0.4f
         private const val DETAIL_WEIGHT = 3f
     }
 }

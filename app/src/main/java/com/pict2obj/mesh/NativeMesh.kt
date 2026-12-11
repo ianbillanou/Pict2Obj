@@ -31,13 +31,13 @@ object NativeMesh {
     class TextureView(val image: File, val mask: File, val camera: SplatCamera)
 
     /**
-     * Shape from the small [views] (ARGB, alpha = mask; [closeUps] marks views that show only part
-     * of the object, which have no say outside their frame), photo texture from [textureViews] (read
-     * one at a time natively). Returns the number of vertices written, 0 on failure.
+     * Shape from [shapeViews] (cut-out JPEG + PNG mask with the camera at the files' size, read and
+     * reduced to [size] px natively; [closeUps] marks views that show only part of the object,
+     * which have no say outside their frame), photo texture from [textureViews] (read one at a time
+     * natively). Returns the number of vertices written, 0 on failure.
      */
     fun build(
-        views: List<IntArray>,
-        cameras: List<SplatCamera>,
+        shapeViews: List<TextureView>,
         closeUps: List<Boolean>,
         size: Int,
         textureViews: List<TextureView>,
@@ -49,11 +49,16 @@ object NativeMesh {
         glb: File,
         photos: File? = null,
     ): Int {
+        require(closeUps.size == shapeViews.size) { "One close-up flag per shape view" }
         // After the 5 shape values: one flag per view, 1 for a close-up (only part of the object in frame).
         val params = floatArrayOf(center[0], center[1], center[2], radius, floorY) +
-            FloatArray(views.size) { if (closeUps[it]) 1f else 0f }
+            FloatArray(shapeViews.size) { if (closeUps[it]) 1f else 0f }
         return nativeBuild(
-            views.toTypedArray(), pack(cameras), size, params,
+            shapeViews.map { it.image.path }.toTypedArray(),
+            shapeViews.map { it.mask.path }.toTypedArray(),
+            pack(shapeViews.map { it.camera }),
+            size,
+            params,
             textureViews.map { it.image.path }.toTypedArray(),
             textureViews.map { it.mask.path }.toTypedArray(),
             pack(textureViews.map { it.camera }),
@@ -82,7 +87,8 @@ object NativeMesh {
     }
 
     @JvmStatic private external fun nativeBuild(
-        pixels: Array<IntArray>,
+        shapeImages: Array<String>,
+        shapeMasks: Array<String>,
         cameras: FloatArray,
         size: Int,
         params: FloatArray,

@@ -45,13 +45,15 @@ bool loadTextureView(JNIEnv* env, jobjectArray images, jobjectArray masks, const
 
 extern "C" {
 
-// views: ARGB int arrays (alpha = mask), all size×size. cameras: 18 floats per view (R, t, A).
-// params: object centre xyz, radius, floor height, then one close-up flag per view.
+// Shape views: cut-out images (JPEG) and masks (PNG alpha) read here and reduced to at most
+// size px (memory: a scan can hold 500 photos), with their cameras at the files' own size
+// (18 floats per view: R, t, A). params: object centre xyz, radius, floor height, then one
+// close-up flag per view.
 
 JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
-    JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params,
-    jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jint atlasSize, jfloatArray options,
-    jstring glbPath, jstring photosPath) {
+    JNIEnv* env, jclass, jobjectArray shapeImages, jobjectArray shapeMasks, jfloatArray cameras, jint size,
+    jfloatArray params, jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jint atlasSize,
+    jfloatArray options, jstring glbPath, jstring photosPath) {
     // options: [voxels across the object, photo alignment passes, best-photo sharpness (0 = blend),
     // even out brightness and colour between photos (0/1), preference for the most detailed photo,
     // hollows from multi-view depth (0/1)].
@@ -61,35 +63,25 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     const int alignPasses = std::max(0, std::min(5, static_cast<int>(opt[1])));
     const float sharpness = std::max(0.f, std::min(50.f, opt[2]));
     const bool equalize = opt[3] > 0.5f;
-    const int count = env->GetArrayLength(pixels);
+    if (!shapeImages || !shapeMasks || !cameras || !params) return 0;
+    const int count = std::min(env->GetArrayLength(shapeImages), env->GetArrayLength(shapeMasks));
+    if (count < 1 || size < 8 || env->GetArrayLength(cameras) < count * 18) return 0;
     std::vector<float> cams(count * 18);
     env->GetFloatArrayRegion(cameras, 0, count * 18, cams.data());
     std::vector<float> p(env->GetArrayLength(params), 0.0f);
     env->GetFloatArrayRegion(params, 0, static_cast<jsize>(p.size()), p.data());
-    if (p.size() < 5 || count < 1 || size < 8) return 0;
-    std::vector<gs::View> views(count);
+    if (p.size() < 5) return 0;
+    std::vector<gs::View> views;
+    views.reserve(count);
     for (int v = 0; v < count; ++v) {
-        gs::View& view = views[v];
+        gs::View view;
+        if (!loadTextureView(env, shapeImages, shapeMasks, cams, v, view)) continue;
         view.partial = 5 + v < static_cast<int>(p.size()) && p[5 + v] > 0.5f;
-        std::memcpy(view.cam.R, &cams[v * 18], 9 * sizeof(float));
-        std::memcpy(view.cam.t, &cams[v * 18 + 9], 3 * sizeof(float));
-        std::memcpy(view.cam.A, &cams[v * 18 + 12], 6 * sizeof(float));
-        view.cam.width = view.cam.height = size;
-        auto arr = static_cast<jintArray>(env->GetObjectArrayElement(pixels, v));
-        const int n = size * size;
-        view.rgb.resize(n * 3);
-        view.alpha.resize(n);
-        jint* px = env->GetIntArrayElements(arr, nullptr);
-        for (int i = 0; i < n; ++i) {
-            uint32_t c = static_cast<uint32_t>(px[i]);
-            view.alpha[i] = static_cast<uint8_t>(c >> 24);
-            view.rgb[i * 3] = static_cast<uint8_t>(c >> 16);
-            view.rgb[i * 3 + 1] = static_cast<uint8_t>(c >> 8);
-            view.rgb[i * 3 + 2] = static_cast<uint8_t>(c);
-        }
-        env->ReleaseIntArrayElements(arr, px, JNI_ABORT);
-        env->DeleteLocalRef(arr);
+        gs::View small = gs::reduceView(view, size);
+        small.partial = view.partial;
+        views.push_back(std::move(small));
     }
+    if (views.size() < 3) return 0;
     gs::MeshParams mp;
     mp.center = gs::Vec3{p[0], p[1], p[2]};
     mp.radius = p[3];
@@ -114,12 +106,14 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
         std::vector<std::array<float, 3>> gains(texCount, {1.f, 1.f, 1.f});
         std::vector<int> reducedWidth(texCount, 0), fullWidth(texCount, 0);
         if (alignPasses > 0 || equalize) {
+            // All reduced copies are in memory at once: smaller ones when there are many photos.
+            const int reducedSide = texCount > 300 ? 256 : 512;
             std::vector<gs::View> reduced(texCount);
             for (int v = 0; v < texCount; ++v) {
                 gs::View view;
                 if (!loadTextureView(env, texImages, texMasks, tc, v, view)) continue;
                 fullWidth[v] = view.cam.width;
-                reduced[v] = gs::reduceView(view, 512);
+                reduced[v] = gs::reduceView(view, reducedSide);
                 reducedWidth[v] = reduced[v].cam.width;
             }
             if (equalize) {
