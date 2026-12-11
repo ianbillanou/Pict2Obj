@@ -60,6 +60,9 @@ private:
     void corner(size_t t, int i, float& x, float& y) const;
 };
 
+// Horizontal centre (x, z) that writeTexturedGlb moves to the origin.
+void glbOrigin(const TexturedMesh& mesh, float& cx, float& cz);
+
 // Binary glTF with one JPEG texture, recentred so the object stands on y = 0 at the origin.
 bool writeTexturedGlb(const TexturedMesh& mesh, float floorY, const std::vector<uint8_t>& jpeg, const std::string& path);
 

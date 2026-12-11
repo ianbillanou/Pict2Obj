@@ -41,6 +41,7 @@ object NativeMesh {
         atlasSize: Int,
         options: MeshOptions,
         glb: File,
+        photos: File? = null,
     ): Int {
         // After the 5 shape values: one flag per view, 1 for a close-up (only part of the object in frame).
         val params = floatArrayOf(center[0], center[1], center[2], radius, floorY) +
@@ -58,6 +59,7 @@ object NativeMesh {
                 if (options.equalizeColors) 1f else 0f,
             ),
             glb.path,
+            photos?.path,
         )
     }
 
@@ -82,5 +84,6 @@ object NativeMesh {
         atlasSize: Int,
         options: FloatArray,
         glbPath: String,
+        photosPath: String?,
     ): Int
 }

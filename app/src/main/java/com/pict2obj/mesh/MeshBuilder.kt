@@ -22,9 +22,13 @@ import kotlin.math.roundToInt
 /** Step 3: builds the object's textured mesh from the cut-out views, as a GLB file. */
 class MeshBuilder {
 
-    /** [options]: grid, photo alignment and painting (see [NativeMesh.MeshOptions]). */
+    /**
+     * Builds into [outDir]: objet.glb, plus photos.json for the viewer's photo mode.
+     * [options]: grid, photo alignment and painting (see [NativeMesh.MeshOptions]).
+     */
     suspend fun build(
         scanDir: File,
+        outDir: File,
         texture: TextureQuality = TextureQuality.Standard,
         options: NativeMesh.MeshOptions = DEFAULT_OPTIONS,
     ): File = withContext(Dispatchers.Default) {
@@ -37,9 +41,12 @@ class MeshBuilder {
         val cameras = mutableListOf<SplatCamera>()
         val closeUps = mutableListOf<Boolean>()
         val textureViews = mutableListOf<NativeMesh.TextureView>()
-        val files = MeshFiles.of(scanDir)
-        files.directory.mkdirs()
-        val sharpDir = File(files.directory, "texture_views")
+        // The cut-out view behind each texture view, for photos.json.
+        val photoViews = mutableListOf<Pair<StudioView, SplatCamera>>()
+        outDir.mkdirs()
+        val glb = File(outDir, MeshLibrary.GLB)
+        val photosText = File(outDir, "photos.txt")
+        val sharpDir = File(outDir, "texture_views")
         sharpDir.deleteRecursively()
         studio.views.forEach { view ->
             ensureActive()
@@ -55,21 +62,25 @@ class MeshBuilder {
             } else {
                 null
             }
-            textureViews += sharp ?: NativeMesh.TextureView(
-                image, mask, SplatCamera.forStudioView(frame, view, studio.size, studio.size),
-            )
+            val studioCamera = SplatCamera.forStudioView(frame, view, studio.size, studio.size)
+            textureViews += sharp ?: NativeMesh.TextureView(image, mask, studioCamera)
+            photoViews += view to studioCamera
         }
         check(pixels.size >= 3) { "Not enough views" }
         try {
             val vertices = NativeMesh.build(
                 pixels, cameras, closeUps, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1],
-                texture.atlasSize, options.copy(equalizeColors = meta.equalizeColors), files.glb,
+                texture.atlasSize, options.copy(equalizeColors = meta.equalizeColors), glb, photosText,
             )
             check(vertices > 0) { "Mesh is empty" }
+            // The photo mode is a bonus: the object stays usable without it.
+            runCatching { PhotoViews.write(photosText, photoViews, studio.size, File(outDir, MeshLibrary.PHOTOS)) }
+                .onFailure { DebugReport.event(scanDir, "3D object: photo mode data not written: ${it.message}") }
         } finally {
             sharpDir.deleteRecursively()
+            photosText.delete()
         }
-        files.glb
+        glb
     }
 
     /**
@@ -156,12 +167,3 @@ class MeshBuilder {
     }
 }
 
-class MeshFiles private constructor(val directory: File) {
-    val glb = File(directory, "objet.glb")
-    val exists: Boolean get() = glb.exists()
-    fun delete() = directory.deleteRecursively()
-
-    companion object {
-        fun of(scanDir: File) = MeshFiles(File(scanDir, "mesh"))
-    }
-}

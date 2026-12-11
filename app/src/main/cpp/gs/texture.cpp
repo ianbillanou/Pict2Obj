@@ -521,16 +521,24 @@ bool loadView(const std::string& imagePath, const std::string& maskPath, View& v
     return true;
 }
 
+void glbOrigin(const TexturedMesh& m, float& cx, float& cz) {
+    cx = cz = 0.f;
+    const size_t nv = m.position.size();
+    if (nv == 0) return;
+    double sx = 0, sz = 0;
+    for (const auto& p : m.position) {
+        sx += p.x;
+        sz += p.z;
+    }
+    cx = static_cast<float>(sx / nv);
+    cz = static_cast<float>(sz / nv);
+}
+
 bool writeTexturedGlb(const TexturedMesh& m, float floorY, const std::vector<uint8_t>& jpeg, const std::string& path) {
     const size_t nv = m.position.size();
     if (nv == 0 || jpeg.empty()) return false;
-    float cx = 0, cz = 0;
-    for (const auto& p : m.position) {
-        cx += p.x;
-        cz += p.z;
-    }
-    cx /= nv;
-    cz /= nv;
+    float cx, cz;
+    glbOrigin(m, cx, cz);
     std::vector<float> pos(nv * 3);
     float mn[3] = {1e9f, 1e9f, 1e9f}, mx[3] = {-1e9f, -1e9f, -1e9f};
     for (size_t i = 0; i < nv; ++i) {

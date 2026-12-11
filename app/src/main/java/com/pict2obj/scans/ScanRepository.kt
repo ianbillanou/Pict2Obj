@@ -78,11 +78,16 @@ class ScanRepository(context: Context) {
         DebugReport.writeSnapshot(appContext, scan.directory)
         val zip = File(shareDir, "${scan.id}.zip")
         ZipOutputStream(zip.outputStream().buffered()).use { out ->
-            scan.directory.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }.forEach { file ->
-                out.putNextEntry(ZipEntry("${scan.id}/${file.relativeTo(scan.directory).path}"))
-                file.inputStream().use { it.copyTo(out) }
-                out.closeEntry()
-            }
+            // Saved 3D objects stay on the phone: only the selected one (mesh/objet.glb) goes in the zip.
+            val objects = File(scan.directory, "mesh/objects")
+            scan.directory.walkTopDown()
+                .onEnter { it != objects }
+                .filter { it.isFile && !it.name.endsWith(".tmp") }
+                .forEach { file ->
+                    out.putNextEntry(ZipEntry("${scan.id}/${file.relativeTo(scan.directory).path}"))
+                    file.inputStream().use { it.copyTo(out) }
+                    out.closeEntry()
+                }
         }
         zip
     }

@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
@@ -294,42 +298,143 @@ private fun MeshTab(uiState: ScanUiState, actions: ScanActions) {
         MeshState.Failed -> {
             Text(stringResource(R.string.scan_mesh_failed), color = MaterialTheme.colorScheme.error)
             Spacer(Modifier.height(16.dp))
-            Button(onClick = actions::createMesh) { Text(stringResource(R.string.scan_retry)) }
-        }
-        is MeshState.Ready -> {
-            var capture by remember { mutableStateOf<(((android.graphics.Bitmap) -> Unit) -> Unit)?>(null) }
-            MeshViewer(
-                glb = mesh.glb,
-                onCaptureReady = { capture = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(16.dp)),
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                stringResource(R.string.scan_model_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { capture?.invoke { bitmap -> actions.shareImage(bitmap) } },
-                    enabled = !uiState.isSharing && capture != null,
-                    modifier = Modifier.weight(1f),
-                ) { Text(stringResource(R.string.scan_share_image)) }
-                Button(onClick = actions::shareMeshFile, enabled = !uiState.isSharing, modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.scan_share_glb))
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = actions::createMesh, enabled = !uiState.isSharing, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.scan_mesh_redo))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = actions::createMesh) { Text(stringResource(R.string.scan_retry)) }
+                OutlinedButton(onClick = { actions.selectObject("") }) { Text(stringResource(R.string.object_back_to_saved)) }
             }
         }
+        is MeshState.Ready -> MeshReady(mesh, uiState.isSharing, uiState.scanId, actions)
     }
 }
+
+@Composable
+private fun MeshReady(mesh: MeshState.Ready, isSharing: Boolean, scanId: String, actions: ScanActions) {
+    var capture by remember { mutableStateOf<(((android.graphics.Bitmap) -> Unit) -> Unit)?>(null) }
+    val context = LocalContext.current
+    val scanDir = remember(scanId) { com.pict2obj.scans.ScanRepository(context).directory(scanId) }
+    ObjectPicker(mesh, actions)
+    Spacer(Modifier.height(8.dp))
+    if (mesh.photos != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = mesh.photoMode,
+                onClick = { actions.setPhotoMode(true) },
+                label = { Text(stringResource(R.string.object_mode_photo)) },
+            )
+            FilterChip(
+                selected = !mesh.photoMode,
+                onClick = { actions.setPhotoMode(false) },
+                label = { Text(stringResource(R.string.object_mode_texture)) },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+    MeshViewer(
+        glb = mesh.glb,
+        onCaptureReady = { capture = it },
+        photos = mesh.photos,
+        scanDir = scanDir,
+        photoMode = mesh.photoMode,
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(16.dp)),
+    )
+    Spacer(Modifier.height(8.dp))
+    val hint = when {
+        mesh.photoMode -> R.string.object_mode_photo_hint
+        mesh.photosOutdated -> R.string.object_mode_photo_outdated
+        else -> R.string.scan_model_hint
+    }
+    Text(
+        stringResource(hint),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(16.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Button(
+            onClick = { capture?.invoke { bitmap -> actions.shareImage(bitmap) } },
+            enabled = !isSharing && capture != null,
+            modifier = Modifier.weight(1f),
+        ) { Text(stringResource(R.string.scan_share_image)) }
+        Button(onClick = actions::shareMeshFile, enabled = !isSharing, modifier = Modifier.weight(1f)) {
+            Text(stringResource(R.string.scan_share_glb))
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(onClick = actions::createMesh, enabled = !isSharing, modifier = Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.object_new))
+    }
+}
+
+/** Saved objects of the scan: pick one to show, share or delete. */
+@Composable
+private fun ObjectPicker(mesh: MeshState.Ready, actions: ScanActions) {
+    var expanded by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val selected = mesh.objects.firstOrNull { it.id == mesh.selectedId } ?: return
+    val index = mesh.objects.indexOf(selected)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.weight(1f)) {
+            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.object_title, mesh.objects.size - index, objectDate(selected.createdMs)),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        objectSettings(selected),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (mesh.objects.size > 1) Text(" ▾")
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                mesh.objects.forEachIndexed { i, obj ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(stringResource(R.string.object_title, mesh.objects.size - i, objectDate(obj.createdMs)))
+                                Text(objectSettings(obj), style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        onClick = {
+                            expanded = false
+                            if (obj.id != mesh.selectedId) actions.selectObject(obj.id)
+                        },
+                    )
+                }
+            }
+        }
+        TextButton(onClick = { confirmDelete = true }) { Text(stringResource(R.string.object_delete)) }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.object_delete_title)) },
+            text = { Text(stringResource(R.string.object_delete_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    actions.deleteObject(selected.id)
+                }) { Text(stringResource(R.string.object_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.object_cancel)) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun objectSettings(obj: MeshObjectUi): String =
+    if (obj.imported || obj.settings.isEmpty()) stringResource(R.string.object_imported) else obj.settings
+
+private fun objectDate(ms: Long): String =
+    java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.FRANCE).format(java.util.Date(ms))
 
 private fun shareImages(context: Context, files: List<File>) {
     val uris = ArrayList<Uri>(files.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) })

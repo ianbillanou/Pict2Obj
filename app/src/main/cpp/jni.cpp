@@ -1,6 +1,8 @@
 #include <android/log.h>
 #include <jni.h>
 
+#include <array>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -48,7 +50,7 @@ extern "C" {
 JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
     JNIEnv* env, jclass, jobjectArray pixels, jfloatArray cameras, jint size, jfloatArray params,
     jobjectArray texImages, jobjectArray texMasks, jfloatArray texCameras, jint atlasSize, jfloatArray options,
-    jstring glbPath) {
+    jstring glbPath, jstring photosPath) {
     // options: [voxels across the object, photo alignment passes, best-photo sharpness (0 = blend),
     // even out brightness and colour between photos (0/1)].
     float opt[4] = {192.f, 0.f, 0.f, 0.f};
@@ -107,12 +109,13 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
         // the capture), then line up every photo with the others on the mesh (small 2D shift each).
         std::vector<std::pair<float, float>> shifts(texCount, {0.f, 0.f});
         std::vector<std::array<float, 3>> gains(texCount, {1.f, 1.f, 1.f});
-        std::vector<int> reducedWidth(texCount, 0);
+        std::vector<int> reducedWidth(texCount, 0), fullWidth(texCount, 0);
         if (alignPasses > 0 || equalize) {
             std::vector<gs::View> reduced(texCount);
             for (int v = 0; v < texCount; ++v) {
                 gs::View view;
                 if (!loadTextureView(env, texImages, texMasks, tc, v, view)) continue;
+                fullWidth[v] = view.cam.width;
                 reduced[v] = gs::reduceView(view, 512);
                 reducedWidth[v] = reduced[v].cam.width;
             }
@@ -140,6 +143,26 @@ JNIEXPORT jint JNICALL Java_com_pict2obj_mesh_NativeMesh_nativeBuild(
             gs::TexturedMesh textured = texturer.finish();
             std::vector<uint8_t> jpeg = gs::encodeJpeg(textured.atlas, textured.atlasSize, textured.atlasSize, kJpegQuality);
             if (gs::writeTexturedGlb(textured, mp.floorY, jpeg, str(env, glbPath))) {
+                // For the viewer's photo mode: where the GLB origin sits in the scan, then per
+                // texture view its alignment shift (its own pixels) and colour gains.
+                if (photosPath) {
+                    float cx, cz;
+                    gs::glbOrigin(textured, cx, cz);
+                    if (FILE* f = std::fopen(str(env, photosPath).c_str(), "w")) {
+                        std::fprintf(f, "%g %g %g\n%d\n", cx, mp.floorY, cz, texCount);
+                        for (int v = 0; v < texCount; ++v) {
+                            float dx = 0.f, dy = 0.f;
+                            if (reducedWidth[v] > 0 && v < static_cast<int>(shifts.size())) {
+                                const float k = static_cast<float>(fullWidth[v]) / reducedWidth[v];
+                                dx = shifts[v].first * k;
+                                dy = shifts[v].second * k;
+                            }
+                            const std::array<float, 3>& g = gains[v];
+                            std::fprintf(f, "%g %g %d %g %g %g\n", dx, dy, fullWidth[v], g[0], g[1], g[2]);
+                        }
+                        std::fclose(f);
+                    }
+                }
                 return static_cast<jint>(textured.position.size());
             }
         }
