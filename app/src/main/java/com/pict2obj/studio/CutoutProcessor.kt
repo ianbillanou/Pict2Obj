@@ -61,6 +61,18 @@ class CutoutProcessor(context: Context) {
         useColorSegmenter = simplified
         if (!simplified) ensureModel(onProgress)
         return withContext(Dispatchers.Default) {
+            // Camera calibration and sheet poses checked again first (once per scan).
+            try {
+                SheetRelocator.run(scanDir) { done, total ->
+                    ensureActive()
+                    onProgress(CutoutProgress.Frame(done, total))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Throwable: an OpenCV or memory problem must not stop the cut-out.
+                DebugReport.error(scanDir, "Relocate: failed, capture poses kept", e)
+            }
             val meta = ScanMetadata.read(scanDir)
             val outDir = StudioViews.directory(scanDir).apply {
                 deleteRecursively()
