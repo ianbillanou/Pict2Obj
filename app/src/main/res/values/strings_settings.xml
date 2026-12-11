@@ -3,8 +3,8 @@
     <string name="settings_open">Paramètres</string>
     <string name="settings_title">Paramètres</string>
     <string name="settings_capture">Prise de vue</string>
-    <string name="settings_lock_exposure">Figer l\'exposition et les couleurs</string>
-    <string name="settings_lock_exposure_hint">Recommandé. Luminosité et balance des blancs bloquées au début de la capture : mêmes couleurs sur toutes les photos, texture 3D sans raccords. Un côté moins éclairé restera plus sombre. La mise au point reste automatique.</string>
+    <string name="settings_lock_exposure">Égaliser la luminosité et les couleurs</string>
+    <string name="settings_lock_exposure_hint">Recommandé. L\'appareil photo reste automatique pendant la capture (la boîte ne bouge plus) ; au calcul de l\'objet 3D, la luminosité et les couleurs de toutes les photos sont égalisées : texture sans raccords. La mise au point reste automatique.</string>
     <string name="settings_lock_exposure_needs_high_res">Ne marche qu\'avec « Photos pleine résolution » activé.</string>
     <string name="settings_object">Objet 3D (.glb)</string>
     <string name="settings_texture">Qualité de la texture</string>

@@ -61,6 +61,9 @@ object MarkerSheet {
     private val V2_GREY_COLS = 1..5
     private val V2_GREY_ROWS = 2..7
     private const val MAX_RMS_PX = 3.0
+    // v2 (ChArUco) : beaucoup plus de points et coins d'échiquier sous-pixel, mais l'impression
+    // et la planéité du papier ajoutent quelques px à 4000 de large : seuil plus souple.
+    private const val MAX_RMS_PX_V2 = 5.0
     private const val DETECTION_WIDTH = 2000
 
     private val ready: Boolean by lazy {
@@ -170,7 +173,8 @@ object MarkerSheet {
                 val dy = p[i].y - imagePoints[i].y
                 dx * dx + dy * dy
             } / imagePoints.size)
-            if (rms > MAX_RMS_PX * max(1.0, width / 1920.0)) return null
+            val rmsLimit = (if (layout == 2) MAX_RMS_PX_V2 else MAX_RMS_PX) * max(1.0, width / 1920.0)
+            if (rms > rmsLimit) return null
 
             val r = Mat()
             Calib3d.Rodrigues(rvec, r)

@@ -3,6 +3,7 @@ package com.pict2obj.capture
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ImageFormat
+import android.graphics.Rect
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -49,6 +50,9 @@ class HighResCamera(private val context: Context) {
     private val pinned = HashSet<Long>()
     private var request: CaptureRequest.Builder? = null
     private var aeLockAvailable = false
+    /** Sensor areas (pixel-array coordinates) used to map the lens calibration onto our images. */
+    @Volatile private var activeArray: Rect? = null
+    @Volatile private var preCorrectionArray: Rect? = null
     private var awbLockAvailable = false
     @Volatile private var locksWanted = false
     @Volatile private var arActive = false
@@ -87,10 +91,54 @@ class HighResCamera(private val context: Context) {
             put("wb_gains_rggb", JSONArray(listOf(it.red, it.greenEven, it.greenOdd, it.blue).map(Float::toDouble)))
         }
         r.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.let { put("lens_intrinsic_calibration", JSONArray(it.map(Float::toDouble))) }
+        activeArray?.let { put("active_array", JSONArray(listOf(it.left, it.top, it.width(), it.height()))) }
+        preCorrectionArray?.let { put("pre_correction_array", JSONArray(listOf(it.left, it.top, it.width(), it.height()))) }
+        r.get(CaptureResult.SCALER_CROP_REGION)?.let { put("crop_region", JSONArray(listOf(it.left, it.top, it.width(), it.height()))) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             r.get(CaptureResult.LENS_DISTORTION)?.let { put("lens_distortion", JSONArray(it.map(Float::toDouble))) }
             r.get(CaptureResult.DISTORTION_CORRECTION_MODE)?.let { put("distortion_correction_mode", it) }
         }
+    }
+
+    /**
+     * Real intrinsics (fx, fy, cx, cy) of a [width] × [height] image of this stream, from the lens
+     * calibration of that frame ([meta] from [cameraInfo]). They follow focus breathing, unlike
+     * ARCore's fixed values (which were up to 8 % off on some sessions). Null when unknown.
+     * The calibration is in pre-correction array pixels; the stream is the crop region, cut to
+     * the stream's aspect ratio around its centre, then scaled.
+     */
+    fun intrinsicsFor(meta: JSONObject?, width: Int, height: Int): FloatArray? {
+        val calib = meta?.optJSONArray("lens_intrinsic_calibration") ?: return null
+        val active = activeArray ?: return null
+        if (calib.length() < 4 || width <= 0 || height <= 0) return null
+        val pre = preCorrectionArray
+        // Pre-correction → active-array coordinates.
+        val offX = if (pre != null) (active.left - pre.left).toDouble() else 0.0
+        val offY = if (pre != null) (active.top - pre.top).toDouble() else 0.0
+        val crop = meta.optJSONArray("crop_region")
+        var rx = crop?.optDouble(0, 0.0) ?: 0.0
+        var ry = crop?.optDouble(1, 0.0) ?: 0.0
+        var rw = crop?.optDouble(2, active.width().toDouble()) ?: active.width().toDouble()
+        var rh = crop?.optDouble(3, active.height().toDouble()) ?: active.height().toDouble()
+        if (rw <= 0 || rh <= 0) return null
+        val aspect = width.toDouble() / height
+        if (rw / rh > aspect) {
+            val w = rh * aspect
+            rx += (rw - w) / 2
+            rw = w
+        } else {
+            val h = rw / aspect
+            ry += (rh - h) / 2
+            rh = h
+        }
+        val s = width / rw
+        val fx = calib.optDouble(0) * s
+        val fy = calib.optDouble(1) * s
+        // Pixel-centre convention, as in ScanWriter.Intrinsics.scaled.
+        val cx = (calib.optDouble(2) - offX - rx + 0.5) * s - 0.5
+        val cy = (calib.optDouble(3) - offY - ry + 0.5) * s - 0.5
+        if (listOf(fx, fy, cx, cy).any { it.isNaN() || it.isInfinite() } || fx <= 0 || fy <= 0) return null
+        return floatArrayOf(fx.toFloat(), fy.toFloat(), cx.toFloat(), cy.toFloat())
     }
 
     /** The capture result closest to [timestampNs], within the matching tolerance. */
@@ -112,6 +160,12 @@ class HighResCamera(private val context: Context) {
         try {
             val characteristics = manager.getCameraCharacteristics(cameraId)
             aeLockAvailable = characteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
+            activeArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            preCorrectionArray = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                characteristics.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE)
+            } else {
+                null
+            }
             awbLockAvailable = characteristics.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
             val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val aspect = cpu.width.toFloat() / cpu.height
