@@ -33,7 +33,13 @@ class MeshBuilder {
         options: NativeMesh.MeshOptions = DEFAULT_OPTIONS,
     ): File = withContext(Dispatchers.Default) {
         val meta = ScanMetadata.read(scanDir)
-        DebugReport.event(scanDir, "3D object: equalize colours ${meta.equalizeColors}")
+        // Close-ups are worth preferring only when every photo is placed precisely (ChArUco sheet
+        // and per-photo lens calibration): on older scans a close-up slightly off blurs the texture.
+        val scanOptions = options.copy(
+            equalizeColors = meta.equalizeColors,
+            detailWeight = if (meta.precisePoses) DETAIL_WEIGHT else 0f,
+        )
+        DebugReport.event(scanDir, "3D object: equalize colours ${meta.equalizeColors}, precise poses ${meta.precisePoses}")
         val studio = requireNotNull(StudioViews.readOrNull(scanDir)) { "Cut-out views missing" }
         val framesByIndex = meta.frames.associateBy { it.index }
         val dir = StudioViews.directory(scanDir)
@@ -70,7 +76,7 @@ class MeshBuilder {
         try {
             val vertices = NativeMesh.build(
                 pixels, cameras, closeUps, SIZE, textureViews, studio.objectCenter, studio.objectRadius, meta.boxBase[1],
-                texture.atlasSize, options.copy(equalizeColors = meta.equalizeColors), glb, photosText,
+                texture.atlasSize, scanOptions, glb, photosText,
             )
             check(vertices > 0) { "Mesh is empty" }
             // The photo mode is a bonus: the object stays usable without it.
@@ -164,6 +170,7 @@ class MeshBuilder {
     companion object {
         val DEFAULT_OPTIONS = NativeMesh.MeshOptions(resolution = 192, alignPasses = 0, sharpness = 0f)
         private const val SIZE = 512
+        private const val DETAIL_WEIGHT = 3f
     }
 }
 

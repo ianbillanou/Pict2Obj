@@ -349,7 +349,12 @@ void Texturer::addView(const View& v) {
                 const int cdy = std::min(depthSize - 1, static_cast<int>(cw * depthScale));
                 if (cz > depth[cdy * depthSize + cdx] + 0.004f + 0.01f * cz) continue;
                 if (sampleAlpha(v, cu, cw) < kMinAlpha) continue;
-                const float score = 6.f * std::log(centreFacing);  // centreFacing >= kMinFacing > 0
+                float score = 6.f * std::log(centreFacing);  // centreFacing >= kMinFacing > 0
+                if (detail_ > 0.f && cz > 1e-4f) {
+                    // Also favour the photo that shows this spot with the most pixels.
+                    const float f = std::sqrt(std::fabs(v.cam.A[0] * v.cam.A[4] - v.cam.A[1] * v.cam.A[3]));
+                    if (f > 0.f) score += detail_ * std::log(f / cz);
+                }
                 if (!std::isfinite(score)) continue;
                 float& best = bestScore_[t];
                 if (score > best) {

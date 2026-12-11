@@ -49,6 +49,8 @@ data class ScanMetadata(
     val sheetLayout: Int = 1,
     /** Even out brightness and colour between the photos in the texture (capture setting). */
     val equalizeColors: Boolean = true,
+    /** Poses from the ChArUco sheet with each photo's own lens calibration (captures since PR 46). */
+    val precisePoses: Boolean = false,
 ) {
     val boxCenter: FloatArray get() = box.center(boxBase)
 
@@ -76,9 +78,11 @@ data class ScanMetadata(
             // Absent in older scans: harmless there (gains stay near 1 when the exposure was fixed).
             val equalizeColors = root.getJSONObject("pict2obj").optBoolean("equalize_colors", true)
             val framesJson = root.getJSONArray("frames")
+            var camera2Frames = 0
             val frames = (0 until framesJson.length()).mapNotNull { i ->
                 val f = framesJson.getJSONObject(i)
                 if (sheetUsed && f.optString("pose_source") == "arcore") return@mapNotNull null
+                if (f.optString("intrinsics_source") == "camera2") camera2Frames++
                 val rows = f.getJSONArray("transform_matrix")
                 val matrix = FloatArray(16) { k -> rows.getJSONArray(k / 4).getDouble(k % 4).toFloat() }
                 ScanFrame(
@@ -94,7 +98,9 @@ data class ScanMetadata(
                     closeUp = f.optString("capture_pass") == "close",
                 )
             }.filter { it.image.exists() }
-            return ScanMetadata(box, FloatArray(3) { base.getDouble(it).toFloat() }, frames, worldFromSheet, sheetLayout, equalizeColors)
+            return ScanMetadata(box, FloatArray(3) { base.getDouble(it).toFloat() }, frames, worldFromSheet, sheetLayout, equalizeColors,
+                precisePoses = sheetLayout == 2 && frames.isNotEmpty() && camera2Frames * 5 >= frames.size * 4,
+            )
         }
     }
 }

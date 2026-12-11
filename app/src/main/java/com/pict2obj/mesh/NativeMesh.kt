@@ -12,13 +12,16 @@ object NativeMesh {
     /**
      * [resolution]: voxels across the object; [alignPasses]: photo alignment passes before the
      * texture (0 = none); [sharpness]: 0 blends the photos, > 0 favours the best photo per triangle;
-     * [equalizeColors]: evens out brightness and colour between the photos before painting.
+     * [equalizeColors]: evens out brightness and colour between the photos before painting;
+     * [detailWeight]: with the best-photo painting, how much the photo showing a spot with the most
+     * pixels (closest) is preferred over the most frontal one (0 = not at all).
      */
     data class MeshOptions(
         val resolution: Int,
         val alignPasses: Int,
         val sharpness: Float,
         val equalizeColors: Boolean = false,
+        val detailWeight: Float = 0f,
     )
 
     /** A full-size cut-out view (JPEG + PNG mask) used for the photo texture. */
@@ -57,6 +60,7 @@ object NativeMesh {
                 options.alignPasses.toFloat(),
                 options.sharpness,
                 if (options.equalizeColors) 1f else 0f,
+                options.detailWeight,
             ),
             glb.path,
             photos?.path,
