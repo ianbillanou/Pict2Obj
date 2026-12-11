@@ -1,0 +1,24 @@
+Pict2Obj PC pour Linux
+======================
+
+Rien à installer : un seul fichier, Pict2Obj-PC.
+
+1. Extraire l'archive Pict2Obj-PC-linux.tar.gz (clic droit > Extraire ici).
+2. Double-cliquer sur Pict2Obj-PC.
+   Si rien ne se passe : clic droit > Propriétés > Permissions > cocher « Autoriser l'exécution »,
+   ou dans un terminal ouvert dans ce dossier :
+       chmod +x Pict2Obj-PC
+       ./Pict2Obj-PC
+3. Choisir le zip du scan (bouton « Choisir un zip… », ou glisser le zip dans la fenêtre).
+   On peut aussi donner le zip directement :
+       ./Pict2Obj-PC chemin/vers/scan.zip
+
+Les résultats (objet.glb, rapport.txt, zip pour le téléphone) sont écrits dans un dossier
+« <nom du zip>_PC » à côté du zip.
+
+Carte graphique : la forme « Silhouettes » (par défaut) n'en a pas besoin. La forme
+« Carte graphique » et le splat utilisent Vulkan : il faut le pilote Vulkan de la carte
+(sur Ubuntu : paquet mesa-vulkan-drivers pour Intel/AMD, pilote propriétaire pour NVIDIA).
+
+Sans fenêtre (terminal) :
+    ./Pict2Obj-PC --cli scan.zip normal
