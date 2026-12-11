@@ -91,7 +91,7 @@ fun ScanScreen(
 }
 
 @Composable
-private fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, onOpenArPhoto: () -> Unit, actions: ScanActions) {
+internal fun ScanContent(uiState: ScanUiState, onBack: () -> Unit, onOpenArPhoto: () -> Unit, actions: ScanActions) {
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier

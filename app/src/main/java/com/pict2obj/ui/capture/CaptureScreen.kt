@@ -161,7 +161,7 @@ private fun createArSurface(context: Context, engine: CaptureEngine) = GLSurface
 }
 
 @Composable
-private fun CaptureOverlay(
+internal fun CaptureOverlay(
     state: CaptureEngineState,
     sectors: List<CoverageModel.Sector>,
     actions: CaptureActions,

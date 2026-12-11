@@ -68,6 +68,22 @@ android {
     lint {
         checkReleaseBuilds = false
     }
+
+    // Screenshots of the screens for the user manual (Robolectric, no phone needed):
+    // ./gradlew :app:testDebugUnitTest --tests '*ManualScreenshots*'
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.systemProperty("manualScreensDir", rootProject.file("docs/manual/screens").absolutePath)
+                it.maxHeapSize = "3g"
+                it.testLogging {
+                    events("passed", "failed")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
+            }
+        }
+    }
 }
 
 kotlin {
@@ -87,4 +103,10 @@ dependencies {
     implementation(libs.opencv)
     implementation(libs.mlkit.subject.segmentation)
     implementation(libs.kotlinx.coroutines.play.services)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
 }

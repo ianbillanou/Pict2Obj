@@ -1,0 +1,50 @@
+name: Manual screenshots
+
+# Draws the app's screens with sample data (Robolectric, no phone) for the user manual and
+# commits the PNG files to docs/manual/screens on the same branch.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'app/src/test/**'
+      - 'app/build.gradle.kts'
+      - 'app/src/main/java/com/pict2obj/ui/**'
+      - 'app/src/main/res/values/**'
+      - '.github/workflows/manual-screens.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  screens:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Draw screens
+        run: ./gradlew :app:testDebugUnitTest --tests 'com.pict2obj.manual.ManualScreenshots' --stacktrace
+
+      - name: Commit screens
+        if: github.ref != 'refs/heads/main'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/manual/screens
+          if git diff --cached --quiet; then echo "No change"; exit 0; fi
+          git commit -m "Manual screenshots"
+          git push
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: manual-screens
+          path: |
+            docs/manual/screens
+            app/build/reports/tests

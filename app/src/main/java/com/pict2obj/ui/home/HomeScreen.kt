@@ -104,7 +104,7 @@ fun HomeScreen(onNewScan: () -> Unit, onOpenScan: (String) -> Unit, onOpenSettin
 }
 
 @Composable
-private fun HomeContent(
+internal fun HomeContent(
     uiState: HomeUiState,
     onNewScan: () -> Unit,
     onOpenSheet: () -> Unit,
